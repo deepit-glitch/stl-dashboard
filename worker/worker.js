@@ -12,7 +12,7 @@ const EMP_KEY = "employees:nalagarh";
 const EMP_ROLES = ["hr","admin"];
 const EMP_MAX_BATCH = 5000;
 const EMP_BACKUP_TTL = 2592000;
-const EMP_OPTIONAL = ["dept","email","doj","dob"];
+const EMP_OPTIONAL = ["dept","email","doj","dob","hod"];
 // Department names exactly as Savior TOS spells them, so a record lines up with the attendance report.
 const EMP_DEPTS = ["ADMINISTRATION","BATHROBE","CARTOON PACKING","COMMERCIAL","DESIGNING","ENGINEERING","FABRIC DYEING",
   "FINISHING","GODOWN","GREIGH FOLDING","HUMAN RESOURCE","I.M.S","INFORMATION TECHNOLOGY","KNITTING","LAB","MACHINE LINE",
@@ -199,6 +199,9 @@ if(path==="/employees/bulk"&&request.method==="POST"){
     if(has("phone")||!cur){const v=has("phone")?str("phone"):"";if(!/^[6-9]\d{9}$/.test(v))return err("Phone must be a 10-digit mobile number");f.phone=v;}
     if(has("dept")){const v=str("dept").toUpperCase();if(v&&EMP_DEPTS.indexOf(v)===-1)return err("Unknown department: "+v);f.dept=v;}
     if(has("email")){const v=str("email").toLowerCase();if(v&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v))return err("Invalid email address");f.email=v;}
+    // A staff member's HOD: the address their absence and late-arrival reports go to. Up to three, comma-separated.
+    if(has("hod")){const list=str("hod").toLowerCase().split(/[\s,;]+/).filter(Boolean);
+      if(list.length>3||list.some(e=>!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)))return err("Invalid HOD email address");f.hod=[...new Set(list)].join(", ");}
     for(const k of ["doj","dob"]){if(!has(k))continue;const v=str(k);
       if(v&&!(/^\d{4}-\d{2}-\d{2}$/.test(v)&&!isNaN(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v))return err((k==="doj"?"Date of joining":"Date of birth")+" must be a real date");
       if(v&&(v>today||v<"1940-01-01"))return err((k==="doj"?"Date of joining":"Date of birth")+" is out of range");f[k]=v;}
