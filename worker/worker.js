@@ -224,6 +224,56 @@ if(path==="/employees/bulk"&&request.method==="POST"){
   dir.updatedAt=now;await env.AUTH_KV.put(EMP_KEY,JSON.stringify(dir));
   return json({ok:true,...out,total:Object.keys(dir.list).length});}
 
+/* ---------- Card images for WhatsApp template headers ---------- */
+
+// The WhatsApp Cloud API sends an image by URL: Meta fetches it itself, unauthenticated, so
+// these URLs cannot be access-controlled. They are instead unguessable (128 bits of randomness)
+// and short-lived, so a card is reachable only for about as long as the send needs it.
+// R2, not KV: Meta fetches within seconds of the send and KV takes up to 60s to propagate
+// globally, which would 404 a fresh card. R2 reads are strongly consistent.
+const CARD_MAX_BYTES = 5 * 1024 * 1024;          // Meta's own limit for template header images
+const CARD_TTL_SECONDS = 30 * 60;                 // long enough for a send and its retries
+
+// The jobs that render cards (greetings, MIS dept table) have no OTP session, so they present
+// a write-only service token. This token can only create a card; it cannot read one back.
+if(path==="/card"&&request.method==="PUT"){
+  const svc=request.headers.get("X-Service-Token");
+  if(!(svc&&env.CARD_WRITE_TOKEN&&svc===env.CARD_WRITE_TOKEN))return json({ok:false,error:"Unauthorized"},401);
+  const ct=(request.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase();
+  if(ct!=="image/png"&&ct!=="image/jpeg")return json({ok:false,error:"Only image/png or image/jpeg"},400);
+  const body=await request.arrayBuffer();
+  if(!body.byteLength)return json({ok:false,error:"Empty body"},400);
+  if(body.byteLength>CARD_MAX_BYTES)return json({ok:false,error:"Image is larger than 5 MB"},413);
+  const id=[...crypto.getRandomValues(new Uint8Array(16))].map(b=>b.toString(16).padStart(2,"0")).join("");
+  const expiresAt=new Date(Date.now()+CARD_TTL_SECONDS*1000).toISOString();
+  await env.CARDS.put(id,body,{httpMetadata:{contentType:ct},customMetadata:{expiresAt}});
+  return json({ok:true,id,url:url.origin+"/card/"+id,expiresAt});}
+
+// Public by necessity - this is the URL Meta fetches. Unguessable id, and expired cards are
+// gone whether or not the bucket's lifecycle rule has caught up with them yet.
+if(path.startsWith("/card/")&&request.method==="GET"){
+  const id=path.slice("/card/".length);
+  if(!/^[0-9a-f]{32}$/.test(id))return new Response("Not found",{status:404});
+  const obj=await env.CARDS.get(id);
+  if(!obj)return new Response("Not found",{status:404});
+  const expiresAt=obj.customMetadata&&obj.customMetadata.expiresAt;
+  if(expiresAt&&Date.parse(expiresAt)<Date.now()){await env.CARDS.delete(id);return new Response("Not found",{status:404});}
+  return new Response(obj.body,{headers:{
+    "Content-Type":(obj.httpMetadata&&obj.httpMetadata.contentType)||"image/png",
+    "Cache-Control":"private, max-age=300",
+    "X-Robots-Tag":"noindex, nofollow, noarchive",
+    "X-Content-Type-Options":"nosniff"}});}
+
+// A job deletes its own card once the send is done, so a card normally outlives its send by
+// seconds. The lifecycle rule is the backstop for a job that dies mid-run.
+if(path.startsWith("/card/")&&request.method==="DELETE"){
+  const svc=request.headers.get("X-Service-Token");
+  if(!(svc&&env.CARD_WRITE_TOKEN&&svc===env.CARD_WRITE_TOKEN))return json({ok:false,error:"Unauthorized"},401);
+  const id=path.slice("/card/".length);
+  if(!/^[0-9a-f]{32}$/.test(id))return json({ok:false,error:"Not found"},404);
+  await env.CARDS.delete(id);
+  return json({ok:true});}
+
 /* ---------- Inspector survey ---------- */
 
 // Staff: look up a known inspector so a repeat visit needs no retyping.

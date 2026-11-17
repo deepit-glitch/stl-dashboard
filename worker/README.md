@@ -28,6 +28,9 @@ Requires `wrangler login` (one-time, opens a browser).
 `MATCODE_SERVICE_TOKEN` — lets the Mac mini job read the material-code queue and mark requests
 as sent (see Material code requests). Unlike the two above it can write, so it is its own secret.
 
+`CARD_WRITE_TOKEN` — write-only token for `PUT /card` and `DELETE /card/:id` (see Card images).
+It can create and remove a card but cannot read one back.
+
 `TWOFACTOR_KEY` — the 2Factor.in API key used to send OTP SMS. It is **not** in this repo, which
 is public. Set it once per Worker:
 
@@ -177,6 +180,30 @@ HANA) and emails EDP the request as Excel with the duplicates as an advisory.
 Nalagarh only, so `hr_noida` is deliberately excluded. In an upsert row only the fields present are changed (`""` clears an optional one); `name` and `phone` are required only for a new code. `GET` also returns `departments`, the list the page offers. `hod` is one to three email addresses (`"a@x, b@y"`): where that staff member's absence and late-arrival reports go. The service token is read-only and exists
 for the absence-alert job on the Mac mini (`~/stl-absence-alerts`), which has no OTP session.
 To undo a bad bulk change, copy the newest `empbak:` value back over `employees:nalagarh`.
+
+## Card images
+
+The WhatsApp Cloud API will not accept an uploaded image for a template header: it takes a URL
+and Meta fetches it itself, unauthenticated. So these URLs cannot be access-controlled. They are
+instead unguessable (128 bits of randomness) and short-lived, and the job that publishes a card
+deletes it again as soon as the send is done.
+
+Backed by the **R2 bucket `stl-cards`**, bound as `CARDS` — not KV. Meta fetches within seconds
+of a send, possibly from another region, and a KV write takes up to 60 seconds to propagate
+globally, so a fresh card would 404 intermittently. R2 reads are strongly consistent.
+
+| Route | Auth | What it does |
+| --- | --- | --- |
+| `PUT /card` | `X-Service-Token: CARD_WRITE_TOKEN` | Body is the raw image, `Content-Type` `image/png` or `image/jpeg`, max 5 MB (Meta's own limit). Returns `{id, url, expiresAt}`. |
+| `GET /card/:id` | none — this is the URL Meta fetches | Serves the image. 404 for a malformed id, a missing card, or one past its `expiresAt`. |
+| `DELETE /card/:id` | `X-Service-Token: CARD_WRITE_TOKEN` | Takes a card down early; the jobs call this as soon as the send returns. |
+
+Cards expire two ways, deliberately overlapping: `expiresAt` in the object's metadata is checked
+on read (30 minutes), and the bucket has a lifecycle rule deleting objects after 1 day. The
+lifecycle rule is the backstop for a job that dies before it can delete its own card.
+
+Callers: `~/stl-absence-alerts/absence/cards.py`, used by `greetings.py` (birthday and work
+anniversary cards) and the MIS department table.
 
 ## Notes
 
