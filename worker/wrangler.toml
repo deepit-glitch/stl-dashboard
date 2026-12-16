@@ -29,3 +29,9 @@ bucket_name = "stl-cards"
 #   EMPLOYEES_READ_TOKEN   read-only token the absence-alert job sends as X-Service-Token
 #   DIRECTORY_READ_TOKEN   read-only token automations send as X-Service-Token to GET /recipients
 #   CARD_WRITE_TOKEN       write-only token the greetings/MIS jobs send as X-Service-Token to PUT /card
+#   YARNREQ_SERVICE_TOKEN  shared by the Worker and the yarn-requirement job on the Mac mini (~/stl-yarnreq):
+#                          the job sends it to /yarnreq/queue, /status and /file; the Worker sends it on the ping
+
+# Where a new yarn-requirement request pings the Mac mini: its Cloudflare Tunnel (see ~/stl-yarnreq/README.md).
+[vars]
+YARNREQ_HOOK_URL = "https://yarn-hook.saratextiles.com/run"

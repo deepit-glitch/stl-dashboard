@@ -87,6 +87,7 @@ const DAILY_DJ  = { 'Jun-26': { dates, weaving, dobby, jacquard } } // Dobby/Jac
 | `demo_login.html` | Demo mode login (sets demo flag, bypasses Worker auth) |
 | `inspect/` | **Inspector Survey app** — a *separate* dashboard at `/inspect/`, own login, own localStorage namespace (`insp_*`). See "Inspector Survey" below |
 | `matcode/` | **Material Code Request app** — a *public* form at `/matcode/` (no login) for departments to ask EDP for new SAP material codes. See "Material Code Requests" below |
+| `yarnreq/` | **Yarn requirement requests** — PPC pastes or uploads sales orders; the Mac mini job `~/stl-yarnreq` emails the yarn requirement Excel. Login roles `ppc`, `ppc_plan` (this page only), `admin`, `management`. See `worker/README.md` → Yarn requirement requests |
 | `worker/` | **Cloudflare Worker source** — the auth/KV backend for every page above. Deploy from here (`npx wrangler deploy`); secrets via `wrangler secret put`. See `worker/README.md` |
 
 ---
@@ -101,8 +102,9 @@ Auth is handled entirely by the Cloudflare Worker. No server-side session; a tok
 - `dept` — per-department KPI entry role (`weaving`, `dyeing`, `finishing`, `prep`, `gm_tech`, `ppc`, `bathrobe`, `quality`, `rsb`); scoped by `STL_DEPT`
 - `hr` — Nalagarh manpower headcount entry → `manpower.html`
 - `hr_noida` — **Noida** manpower headcount entry → `manpower.html` (renders Noida mode, plant 1600)
+- `ppc_plan` — **yarn requirement only** → `yarnreq/`. Not in `ROLE_DEPT`, so it cannot write PPC KPIs
 
-**Post-login routing (by role):** `login.html` sends `admin`→`admin.html`, `management`→`daily.html`, `hr`/`hr_noida`→`manpower.html`, everything else→`entry.html`.
+**Post-login routing (by role):** `login.html` sends `ppc_plan`→`yarnreq/`, `admin`→`admin.html`, `management`→`daily.html`, `hr`/`hr_noida`→`manpower.html`, everything else→`entry.html`.
 
 > ⚠️ **`hr_noida` must be handled wherever `hr` is.** They are two separate roles but both go to `manpower.html`. A past bug (fixed Jun 2026) routed only `hr`, so `hr_noida` fell through to `entry.html`, where `DEPTS.find(role)` returned `undefined` and the React app crashed to a **blank white screen**. When adding any role-based branch (routing, redirects, gates), treat `hr_noida` the same as `hr` unless you specifically mean Nalagarh-only. `entry.html` now also guards against an unmapped role (shows a message instead of blanking).
 

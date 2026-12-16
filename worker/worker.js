@@ -36,7 +36,13 @@ const MC_FIELDS = [{k:"description",label:"Material description",max:40,req:true
 // user but have no department, so no KPI or manpower write is theirs; the website's own Worker checks
 // the role on every change it makes.
 const WEB_ROLES = ["web_range","web_shows","web_all"];
-const LOGIN_ROLES = ["admin","management"].concat(Object.keys(ROLE_DEPT)).concat(WEB_ROLES);
+// Yarn requirement requests (/yarnreq/). `ppc_plan` is a login for that page only: it is kept out of
+// ROLE_DEPT on purpose, because a ROLE_DEPT role may write its department's KPI entries.
+const YR_ROLES = ["ppc","ppc_plan","admin","management"];
+const YR_MAX_ORDERS = 150;
+const YR_FILE_TTL = 7776000;
+const YR_FILE_MAX = 10485760;
+const LOGIN_ROLES = ["admin","management","ppc_plan"].concat(Object.keys(ROLE_DEPT)).concat(WEB_ROLES);
 function json(data, status=200){return new Response(JSON.stringify(data),{status,headers:{"Content-Type":"application/json",...CORS}});}
 function rand6(){const a=new Uint32Array(1);crypto.getRandomValues(a);return String(100000+(a[0]%900000));}
 function randToken(){const arr=new Uint8Array(32);crypto.getRandomValues(arr);return Array.from(arr).map(b=>b.toString(16).padStart(2,"0")).join("");}
@@ -74,7 +80,7 @@ async function mcHodLimit(env,mobile){const now=Date.now();const raw=await env.A
 async function mcAttachments(env,id){const page=await env.AUTH_KV.list({prefix:"mcatt:"+id+":"});return page.keys.map(k=>({line:parseInt(k.name.split(":")[2],10),...(k.metadata||{})})).sort((a,b)=>a.line-b.line);}
 // What anyone holding the request link may see: everything except the HOD's full number.
 async function mcView(env,r){return{id:r.id,no:r.no,dept:r.dept,deptLabel:r.deptLabel,requester:r.requester,requesterMobile:r.requesterMobile||null,lines:r.lines,status:r.status,createdAt:r.createdAt,approvedAt:r.approvedAt||null,sentAt:r.sentAt||null,dupes:r.dupes||null,note:r.note||null,hod:{name:r.hod.name,mobile:mcMask(r.hod.mobile)},attachments:await mcAttachments(env,r.id)};}
-export default{async fetch(request,env){
+export default{async fetch(request,env,ctx){
 const url=new URL(request.url);const path=url.pathname;
 if(request.method==="OPTIONS")return new Response(null,{headers:CORS});
 if(path==="/auth/send-otp"&&request.method==="POST"){const{mobile}=await request.json();if(!mobile||!/^[6-9]\d{9}$/.test(mobile))return json({ok:false,error:"Invalid mobile number"},400);const userRaw=await env.AUTH_KV.get("user:"+mobile);if(!userRaw||!canLogin(JSON.parse(userRaw)))return json({ok:false,error:"Number not registered. Contact admin."},403);const r=await otpSend(mobile,env,"");return r.ok?json({ok:true}):json({ok:false,error:r.error},r.status);}
@@ -415,4 +421,75 @@ if(path==="/matcode/admin/requests"&&request.method==="GET"){
   const idxRaw=await env.AUTH_KV.get("mcidx:"+mk);const idx=idxRaw?JSON.parse(idxRaw):[];
   const rows=await Promise.all(idx.map(async id=>{const raw=await env.AUTH_KV.get("mcreq:"+id);return raw?await mcView(env,JSON.parse(raw)):null;}));
   return json({ok:true,month:mk,requests:rows.filter(Boolean).reverse()});}
+/* ---------- Yarn requirement requests (/yarnreq/) ---------- */
+
+// PPC submits a list of sales orders; the job on the Mac mini (~/stl-yarnreq) works out the yarn
+// requirement from SAP and emails the Excel to the requester, with ppc@ in copy. The Mac cannot be
+// reached from the internet except through its Cloudflare Tunnel, so a new request pings it there
+// (YARNREQ_HOOK_URL). The ping carries the whole request, because a KV write can take up to 60s to
+// be readable elsewhere. If the ping is lost, the job's own poll of /yarnreq/queue picks it up.
+if(path==="/yarnreq/requests"&&request.method==="POST"){
+  const sess=await requireStaff(request,env,YR_ROLES);if(!sess)return json({ok:false,error:"Unauthorized"},401);
+  const b=await request.json();const seen={};const orders=[];const bad=[];
+  for(const v of [].concat(b.orders||[])){const o=String(v).trim().replace(/^0+/,"");if(!o)continue;
+    if(!/^\d{6,10}$/.test(o)){bad.push(String(v).slice(0,20));continue;}
+    if(!seen[o]){seen[o]=1;orders.push(o);}}
+  if(bad.length)return json({ok:false,error:"Not a sales order number: "+bad.slice(0,5).join(", ")},400);
+  if(!orders.length)return json({ok:false,error:"Enter at least one sales order number."},400);
+  if(orders.length>YR_MAX_ORDERS)return json({ok:false,error:"At most "+YR_MAX_ORDERS+" orders in one request."},400);
+  const uRaw=await env.AUTH_KV.get("user:"+sess.mobile);const u=uRaw?JSON.parse(uRaw):{};
+  const seqRaw=await env.AUTH_KV.get("yrseq");const seq=(seqRaw?parseInt(seqRaw,10):0)+1;await env.AUTH_KV.put("yrseq",String(seq));
+  const id=randId();const now=new Date().toISOString();
+  const req={id,no:"YR-"+String(seq).padStart(4,"0"),orders,by:{mobile:sess.mobile,name:sess.name||u.name||sess.mobile,email:u.email||null},
+    status:"queued",createdAt:now,startedAt:null,finishedAt:null,summary:null,error:null,file:false};
+  await env.AUTH_KV.put("yrreq:"+id,JSON.stringify(req));await env.AUTH_KV.put("yrq:"+id,"1");
+  const mk=istDate().slice(0,7);const idxRaw=await env.AUTH_KV.get("yridx:"+mk);const idx=idxRaw?JSON.parse(idxRaw):[];idx.push(id);await env.AUTH_KV.put("yridx:"+mk,JSON.stringify(idx));
+  if(env.YARNREQ_HOOK_URL&&env.YARNREQ_SERVICE_TOKEN){
+    const ping=fetch(env.YARNREQ_HOOK_URL,{method:"POST",headers:{"Content-Type":"application/json","X-Service-Token":env.YARNREQ_SERVICE_TOKEN},body:JSON.stringify({request:req})}).catch(()=>null);
+    if(ctx&&ctx.waitUntil)ctx.waitUntil(ping);else await ping;}
+  return json({ok:true,request:req});}
+// The month's requests, for the whole team: PPC shares one list.
+if(path==="/yarnreq/requests"&&request.method==="GET"){
+  if(!await requireStaff(request,env,YR_ROLES))return json({ok:false,error:"Unauthorized"},401);
+  const mk=url.searchParams.get("month")||istDate().slice(0,7);if(!/^\d{4}-\d{2}$/.test(mk))return json({ok:false,error:"Invalid month"},400);
+  const idxRaw=await env.AUTH_KV.get("yridx:"+mk);const idx=idxRaw?JSON.parse(idxRaw):[];
+  const rows=await Promise.all(idx.map(async id=>{const raw=await env.AUTH_KV.get("yrreq:"+id);return raw?JSON.parse(raw):null;}));
+  return json({ok:true,month:mk,requests:rows.filter(Boolean).reverse()});}
+function yrService(request,env){const t=request.headers.get("X-Service-Token");return !!(t&&env.YARNREQ_SERVICE_TOKEN&&t===env.YARNREQ_SERVICE_TOKEN);}
+// Mac mini job: requests not yet finished. The safety net for a lost ping.
+if(path==="/yarnreq/queue"&&request.method==="GET"){
+  if(!yrService(request,env))return json({ok:false,error:"Unauthorized"},401);
+  const page=await env.AUTH_KV.list({prefix:"yrq:"});
+  const reqs=await Promise.all(page.keys.map(async k=>{const raw=await env.AUTH_KV.get("yrreq:"+k.name.slice(4));return raw?JSON.parse(raw):null;}));
+  return json({ok:true,requests:reqs.filter(r=>r&&(r.status==="queued"||r.status==="running"))});}
+const yrs=path.match(/^\/yarnreq\/requests\/([a-f0-9]{24})\/status$/);
+if(yrs&&request.method==="POST"){
+  if(!yrService(request,env))return json({ok:false,error:"Unauthorized"},401);
+  const raw=await env.AUTH_KV.get("yrreq:"+yrs[1]);if(!raw)return json({ok:false,error:"Not found"},404);
+  const req=JSON.parse(raw);const b=await request.json();
+  if(["running","sent","failed"].indexOf(b.status)===-1)return json({ok:false,error:"Invalid status"},400);
+  const now=new Date().toISOString();req.status=b.status;
+  if(b.status==="running")req.startedAt=now;else req.finishedAt=now;
+  if(b.summary!==undefined)req.summary=b.summary;
+  req.error=b.status==="failed"?String(b.error||"Failed").slice(0,500):null;
+  if(b.emailedTo!==undefined)req.emailedTo=[].concat(b.emailedTo).map(String).slice(0,10);
+  await env.AUTH_KV.put("yrreq:"+req.id,JSON.stringify(req));
+  if(b.status!=="running")await env.AUTH_KV.delete("yrq:"+req.id);
+  return json({ok:true,request:req});}
+const yrf=path.match(/^\/yarnreq\/file\/([a-f0-9]{24})$/);
+if(yrf&&request.method==="PUT"){
+  if(!yrService(request,env))return json({ok:false,error:"Unauthorized"},401);
+  const raw=await env.AUTH_KV.get("yrreq:"+yrf[1]);if(!raw)return json({ok:false,error:"Not found"},404);
+  const body=await request.arrayBuffer();
+  if(!body.byteLength||body.byteLength>YR_FILE_MAX)return json({ok:false,error:"File missing or too large"},400);
+  const req=JSON.parse(raw);
+  await env.AUTH_KV.put("yrfile:"+req.id,body,{expirationTtl:YR_FILE_TTL,metadata:{name:"Yarn_Requirement_"+req.no+".xlsx"}});
+  req.file=true;await env.AUTH_KV.put("yrreq:"+req.id,JSON.stringify(req));
+  return json({ok:true});}
+if(yrf&&request.method==="GET"){
+  if(!await requireStaff(request,env,YR_ROLES))return json({ok:false,error:"Unauthorized"},401);
+  const got=await env.AUTH_KV.getWithMetadata("yrfile:"+yrf[1],{type:"arrayBuffer"});
+  if(!got.value)return json({ok:false,error:"The file has expired (kept 90 days). It is still in the email."},404);
+  const name=(got.metadata&&got.metadata.name)||"Yarn_Requirement.xlsx";
+  return new Response(got.value,{headers:{"Content-Type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","Content-Disposition":'attachment; filename="'+name+'"',...CORS}});}
 return json({ok:false,error:"Not found"},404);}};

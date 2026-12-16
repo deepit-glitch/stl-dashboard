@@ -205,6 +205,32 @@ lifecycle rule is the backstop for a job that dies before it can delete its own 
 Callers: `~/stl-absence-alerts/absence/cards.py`, used by `greetings.py` (birthday and work
 anniversary cards) and the MIS department table.
 
+## Yarn requirement requests
+
+PPC submits sales orders at `/yarnreq/`; the job on the Mac mini (`~/stl-yarnreq`, always on)
+calculates the yarn requirement from SAP and emails the Excel to the requester, ppc@ in copy.
+Who may submit: roles `ppc`, `ppc_plan`, `admin`, `management`. **`ppc_plan` is a login for this
+page only** and is deliberately not in `ROLE_DEPT` (a `ROLE_DEPT` role may write its department's
+KPIs); `login.html` sends it straight to `yarnreq/`.
+
+| Route | Auth | What it does |
+| --- | --- | --- |
+| `POST /yarnreq/requests` | session, YR roles | `{orders:[...]}` (6-10 digits, max 150, de-duplicated). Stores the request, then pings `YARNREQ_HOOK_URL` with the whole request (`ctx.waitUntil`). |
+| `GET /yarnreq/requests?month=YYYY-MM` | session, YR roles | The month's requests, newest first — one shared list for the team. |
+| `GET /yarnreq/file/:id` | session, YR roles | The Excel (kept 90 days). |
+| `GET /yarnreq/queue` | `X-Service-Token: YARNREQ_SERVICE_TOKEN` | Requests still `queued`/`running` — the job's 10-minute safety net for a lost ping. |
+| `POST /yarnreq/requests/:id/status` | service token | `running` / `sent` (with `summary`, `emailedTo`) / `failed` (with `error`). `sent`/`failed` leave the queue. |
+| `PUT /yarnreq/file/:id` | service token | Stores the Excel. |
+
+KV: `yrreq:{id}` (the request, permanent), `yrq:{id}` (queue marker), `yridx:{YYYY-MM}` (ids),
+`yrseq` (request number counter, YR-0001...), `yrfile:{id}` (Excel, 90-day TTL).
+
+**Why the ping carries the request:** the Mac mini is reachable only through its Cloudflare Tunnel
+(`yarn-hook.saratextiles.com`, path `/run` only), and a KV write can take up to 60 s to be
+readable from another location, so the job must not read the request back. The same secret
+authenticates both directions. `YARNREQ_HOOK_URL` is a plain var in `wrangler.toml`; for
+`wrangler dev`, `.dev.vars` points it at a local test port.
+
 ## Notes
 
 - `Access-Control-Allow-Origin` is `*`. Tightening it to the Pages origin would break local

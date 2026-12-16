@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sara Textiles - Yarn Requirement</title>
+<link rel="stylesheet" href="../inspect/style.css?v=20260717">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="config.js?v=20261216"></script>
+<style>
+body{padding:20px 12px}
+.card.wide{max-width:900px;margin:0 auto}
+.drop{border:2px dashed #cbd5e1;border-radius:12px;padding:16px;text-align:center;font-size:13px;color:#64748b;margin-top:12px;cursor:pointer}
+.drop.over{border-color:#6366f1;background:#eef2ff}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 4px}
+.chip{font-family:monospace;font-size:13px;font-weight:700;background:#eef2ff;color:#3730a3;border-radius:6px;padding:4px 6px 4px 9px}
+.chip button{background:none;border:none;color:#818cf8;font-weight:800;cursor:pointer;margin-left:4px;font-size:13px}
+.count{font-size:12px;color:#64748b;font-weight:600}
+.note{background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:11px 14px;font-size:12px;color:#475569;line-height:1.6;margin:18px 0}
+.p-run{background:#eef2ff;color:#4338ca}
+.small{font-size:11px;color:#94a3b8}
+.orders{font-family:monospace;font-size:12px;color:#475569;max-width:280px}
+.dl{color:#6366f1;font-weight:700;cursor:pointer;background:none;border:none;font-size:12px;padding:0}
+.hist-h{display:flex;align-items:center;justify-content:space-between;margin:30px 0 10px}
+.hist-h select{width:auto;padding:6px 10px;font-size:13px}
+.scroll{overflow-x:auto}
+.scroll table{min-width:640px}
+</style>
+</head>
+<body>
+<div class="card wide">
+  <div class="topbar">
+    <div><h1>Yarn requirement</h1><div class="who" id="who"></div></div>
+    <button class="linkbtn" onclick="logout()">Log out</button>
+  </div>
+
+  <div id="denied" class="empty" style="display:none">This page is for PPC. Ask the admin to give your login the <b>PPC</b> or <b>PPC &mdash; Yarn requirement only</b> role.</div>
+
+  <div id="app" style="display:none">
+    <label>Sales orders</label>
+    <textarea id="paste" placeholder="Paste order numbers - one per line, or separated by spaces or commas" oninput="fromText(this.value,false)"></textarea>
+    <div class="drop" id="drop" onclick="document.getElementById('file').click()">Or drop an Excel / CSV file here (or click to choose). Every sales order number in it is picked up.</div>
+    <input type="file" id="file" accept=".xlsx,.xls,.csv,.txt" style="display:none" onchange="readFile(this.files[0]);this.value=''">
+    <div class="chips" id="chips"></div>
+    <div class="count" id="count"></div>
+    <div class="note">
+      For each order: if the TNA is run, the yarn comes from its production orders; if not, from the BOM plus the standard planning
+      allowance (4% piece-dyed, 5.5% yarn-dyed); if the BOM is incomplete, the order is listed as <b>not calculable</b> with the materials that have no BOM.
+      Figures are gross: stock and open purchase orders are not deducted.<br>
+      The Excel is emailed to <b id="mailto"></b> with ppc@saratextiles.com in copy, usually within two minutes.
+    </div>
+    <button class="btn" id="go" onclick="submitReq()" disabled>Get yarn requirement</button>
+    <div class="err" id="err"></div>
+    <div class="ok-msg" id="ok"></div>
+
+    <div class="hist-h"><div><div class="sec-title">Requests</div><div class="sec-sub" style="margin:0">Everyone in PPC sees the same list. Files are kept 90 days.</div></div><select id="month" onchange="loadList()"></select></div>
+    <div class="scroll"><table id="list"></table></div>
+  </div>
+</div>
+<script>
+var W = window.YARNREQ_WORKER, TOKEN = localStorage.getItem("stl_token"), ME = null, ORDERS = [], timer = null;
+var ROLES = ["ppc","ppc_plan","admin","management"];
+function el(id){return document.getElementById(id);}
+function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];});}
+function api(path, opt){opt=opt||{};opt.headers=Object.assign({"X-Session-Token":TOKEN},opt.headers||{});return fetch(W+path,opt);}
+function show(id,msg){var e=el(id);e.innerHTML=msg;e.classList.toggle("show",!!msg);}
+function logout(){api("/auth/logout",{method:"POST"}).catch(function(){});localStorage.removeItem("stl_token");location.href="../login.html";}
+
+// Sales orders are 6-10 digits; anything else in a pasted sheet (quantities, dates) is left out.
+function extract(text){var out=[];(String(text).match(/\b\d{6,10}\b/g)||[]).forEach(function(m){var o=m.replace(/^0+/,"");if(o.length>=6&&out.indexOf(o)<0)out.push(o);});return out;}
+var fileOrders=[];
+function fromText(t){render(extract(t));}
+function render(fromPaste){var all=[];(fromPaste||extract(el("paste").value)).concat(fileOrders).forEach(function(o){if(all.indexOf(o)<0)all.push(o);});ORDERS=all;
+  el("chips").innerHTML=all.map(function(o){return '<span class="chip">'+o+'<button title="Remove" onclick="drop(\''+o+'\')">&times;</button></span>';}).join("");
+  el("count").textContent=all.length?all.length+" order"+(all.length>1?"s":"")+(all.length>150?" - at most 150 in one request":""):"";
+  el("go").disabled=!all.length||all.length>150;}
+function drop(o){fileOrders=fileOrders.filter(function(x){return x!==o;});el("paste").value=extract(el("paste").value).filter(function(x){return x!==o;}).join("\n");render();}
+function readFile(f){if(!f)return;show("err","");var r=new FileReader();
+  if(/\.(csv|txt)$/i.test(f.name)){r.onload=function(){fileOrders=extract(r.result);render();};r.readAsText(f);return;}
+  r.onload=function(){try{var wb=XLSX.read(new Uint8Array(r.result),{type:"array"});var txt=wb.SheetNames.map(function(n){return XLSX.utils.sheet_to_csv(wb.Sheets[n]);}).join("\n");
+    fileOrders=extract(txt);render();if(!fileOrders.length)show("err","No sales order numbers found in "+esc(f.name)+".");}
+    catch(e){show("err","Could not read "+esc(f.name)+". Save it as .xlsx or .csv and try again.");}};
+  r.readAsArrayBuffer(f);}
+var dz=el("drop");["dragenter","dragover"].forEach(function(t){dz.addEventListener(t,function(e){e.preventDefault();dz.classList.add("over");});});
+["dragleave","drop"].forEach(function(t){dz.addEventListener(t,function(e){e.preventDefault();dz.classList.remove("over");});});
+dz.addEventListener("drop",function(e){readFile(e.dataTransfer.files[0]);});
+
+async function submitReq(){show("err","");show("ok","");var b=el("go");b.disabled=true;b.innerHTML='<span class="loader"></span>Sending';
+  try{var r=await api("/yarnreq/requests",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({orders:ORDERS})});var d=await r.json();
+    if(r.status===401){location.href="../login.html";return;}
+    if(!d.ok){show("err",esc(d.error||"Could not send"));return;}
+    show("ok","Request "+esc(d.request.no)+" sent for "+d.request.orders.length+" orders. The Excel will be emailed to you; you can also download it below once it is ready.");
+    el("paste").value="";fileOrders=[];render([]);el("month").value=el("month").options[0].value;loadList();}
+  catch(e){show("err","Network error - please try again.");}
+  finally{b.innerHTML="Get yarn requirement";b.disabled=!ORDERS.length;}}
+
+var PILL={queued:["p-open","Queued"],running:["p-run","Working"],sent:["p-done","Emailed"],failed:["p-fail","Failed"]};
+function when(iso){if(!iso)return "";var d=new Date(iso);return d.toLocaleDateString("en-IN",{day:"numeric",month:"short"})+" "+d.toLocaleTimeString("en-IN",{hour:"2-digit",minute:"2-digit"});}
+function kg(n){return Math.round(n).toLocaleString("en-IN")+" kg";}
+function result(q){var s=q.summary;if(q.status==="failed")return '<span style="color:#dc2626">'+esc(q.error)+'</span>';if(!s)return '<span class="muted">&mdash;</span>';
+  var bits=[kg(s.total_kg)];if(s.no_calc&&s.no_calc.length)bits.push(s.no_calc.length+" not calculable");if(s.not_found&&s.not_found.length)bits.push(s.not_found.length+" not found");
+  return "<b>"+bits[0]+"</b>"+(bits.length>1?'<div class="small">'+bits.slice(1).join(" &middot; ")+"</div>":"");}
+async function loadList(){clearTimeout(timer);var mk=el("month").value;
+  try{var r=await api("/yarnreq/requests?month="+mk);var d=await r.json();if(!d.ok)return;
+    var rows=d.requests;if(!rows.length){el("list").innerHTML='<tr><td class="empty">No requests this month.</td></tr>';return;}
+    el("list").innerHTML="<tr><th>No.</th><th>Sent by</th><th>Orders</th><th>Status</th><th>Yarn</th><th></th></tr>"+rows.map(function(q){var p=PILL[q.status]||["p-exp",q.status];
+      return "<tr><td><b>"+esc(q.no)+'</b><div class="small">'+when(q.createdAt)+"</div></td><td>"+esc(q.by.name)+'</td><td class="orders">'+q.orders.length+": "+esc(q.orders.slice(0,8).join(", "))+(q.orders.length>8?" &hellip;":"")+
+        '</td><td><span class="pill '+p[0]+'">'+p[1]+"</span></td><td>"+result(q)+"</td><td>"+(q.file?'<button class="dl" onclick="download(\''+q.id+"','"+esc(q.no)+"')\">Excel</button>":"")+"</td></tr>";}).join("");
+    if(rows.some(function(q){return q.status==="queued"||q.status==="running";}))timer=setTimeout(loadList,10000);}
+  catch(e){}}
+async function download(id,no){var r=await api("/yarnreq/file/"+id);if(!r.ok){var d=await r.json().catch(function(){return{};});alert(d.error||"Could not download");return;}
+  var b=await r.blob();var a=document.createElement("a");a.href=URL.createObjectURL(b);a.download="Yarn_Requirement_"+no+".xlsx";a.click();setTimeout(function(){URL.revokeObjectURL(a.href);},5000);}
+
+(async function(){
+  if(!TOKEN){location.href="../login.html";return;}
+  try{var r=await api("/auth/session");var d=await r.json();if(!d.ok){location.href="../login.html";return;}ME=d;}catch(e){el("denied").textContent="Network error - please reload.";el("denied").style.display="block";return;}
+  el("who").textContent=ME.name||"";
+  if(ROLES.indexOf(ME.role)<0){el("denied").style.display="block";return;}
+  el("mailto").textContent="your email";
+  var m=el("month"),now=new Date(Date.now()+19800000);for(var i=0;i<6;i++){var dt=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()-i,1));var k=dt.toISOString().slice(0,7);
+    m.add(new Option(dt.toLocaleDateString("en-IN",{month:"long",year:"numeric",timeZone:"UTC"}),k));}
+  el("app").style.display="block";loadList();
+})();
+</script>
+</body>
+</html>
