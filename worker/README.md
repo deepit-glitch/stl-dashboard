@@ -209,9 +209,8 @@ anniversary cards) and the MIS department table.
 
 PPC submits sales orders at `/yarnreq/`; the job on the Mac mini (`~/stl-yarnreq`, always on)
 calculates the yarn requirement from SAP and emails the Excel to the requester, ppc@ in copy.
-Who may submit: roles `ppc`, `ppc_plan`, `admin`, `management`. **`ppc_plan` is a login for this
-page only** and is deliberately not in `ROLE_DEPT` (a `ROLE_DEPT` role may write its department's
-KPIs); `login.html` sends it straight to `yarnreq/`.
+Who may use it: roles `ppc`, `admin`, `management` only (Deepit, 2026-12-16 — no separate
+yarn-requirement role). A `ppc` login lands on `entry.html`; they open `/yarnreq/` by link.
 
 | Route | Auth | What it does |
 | --- | --- | --- |

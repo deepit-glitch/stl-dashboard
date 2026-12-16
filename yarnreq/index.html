@@ -34,7 +34,7 @@ body{padding:20px 12px}
     <button class="linkbtn" onclick="logout()">Log out</button>
   </div>
 
-  <div id="denied" class="empty" style="display:none">This page is for PPC. Ask the admin to give your login the <b>PPC</b> or <b>PPC &mdash; Yarn requirement only</b> role.</div>
+  <div id="denied" class="empty" style="display:none">This page is for PPC. Ask the admin for a <b>PPC</b> login.</div>
 
   <div id="app" style="display:none">
     <label>Sales orders</label>
@@ -59,7 +59,7 @@ body{padding:20px 12px}
 </div>
 <script>
 var W = window.YARNREQ_WORKER, TOKEN = localStorage.getItem("stl_token"), ME = null, ORDERS = [], timer = null;
-var ROLES = ["ppc","ppc_plan","admin","management"];
+var ROLES = ["ppc","admin","management"];
 function el(id){return document.getElementById(id);}
 function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];});}
 function api(path, opt){opt=opt||{};opt.headers=Object.assign({"X-Session-Token":TOKEN},opt.headers||{});return fetch(W+path,opt);}
