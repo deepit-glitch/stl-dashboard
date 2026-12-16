@@ -58,9 +58,9 @@ const ALLOWED_ROLES = ["hr", "admin"];   // Nalagarh only: hr_noida is deliberat
 const state = { user:"", role:"", demo:false, employees:[], updatedAt:null, tab:"list",
                 search:"", sharedOnly:false, selected:new Set(), preview:null, delPreview:null,
                 busy:false, deptFilter:"", departments:[], form:blankForm() };
-function blankForm(){ return {code:"",name:"",phone:"",dept:"",email:"",doj:"",dob:""}; }
-const OPTIONAL = ["dept","email","doj","dob"];
-const FIELD_LABEL = {name:"name",phone:"phone",dept:"department",email:"email",doj:"joining date",dob:"birth date"};
+function blankForm(){ return {code:"",name:"",phone:"",dept:"",email:"",doj:"",dob:"",hod:""}; }
+const OPTIONAL = ["dept","email","doj","dob","hod"];
+const FIELD_LABEL = {name:"name",phone:"phone",dept:"department",email:"email",doj:"joining date",dob:"birth date",hod:"HOD email"};
 
 /* ── helpers ─────────────────────────────────────────────── */
 function getToken(){ return localStorage.getItem("stl_token"); }
@@ -82,6 +82,12 @@ function normDept(v){
   if(!String(v||"").trim()) return "";
   const k=deptKey(v), hit=state.departments.find(d=>deptKey(d)===k);
   return hit || DEPT_ALIASES[k] || null;      // null = not a department we know
+}
+// One to three HOD addresses, however they are separated ("a@x ,, b@y" is common in HR's sheets).
+function normHod(v){
+  const list=String(v==null?"":v).toLowerCase().split(/[\s,;]+/).filter(Boolean);
+  if(!list.length) return "";
+  return list.length<=3&&list.every(e=>/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) ? [...new Set(list)].join(", ") : null;
 }
 function normEmail(v){ const e=String(v==null?"":v).trim().toLowerCase(); return !e?"":(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)?e:null); }
 // Dates arrive as dd/mm/yyyy text, yyyy-mm-dd from the date pickers, or Excel day numbers. Stored as yyyy-mm-dd.
@@ -154,11 +160,12 @@ const HEADERS = {
   name:k=>["EMPLOYEE","NAME","EMPLOYEENAME","EMPNAME"].includes(k),
   phone:k=>k.startsWith("CONT")||k.startsWith("PHONE")||k.startsWith("MOBILE"),
   dept:k=>k.startsWith("DEPARTMENT")||k==="DEPT",
-  email:k=>k.startsWith("EMAIL")||k.startsWith("MAIL"),
+  email:k=>k.startsWith("EMAIL")||k.startsWith("MAIL")||k.startsWith("EMPLOYEEEMAIL")||k.startsWith("EMPEMAIL"),
   doj:k=>k==="DOJ"||k.startsWith("DATEOFJOIN")||k.startsWith("JOININGDATE")||k==="JOINING",
   dob:k=>k==="DOB"||k.startsWith("DATEOFBIRTH")||k.startsWith("BIRTHDATE")||k==="BIRTHDAY",
+  hod:k=>k.startsWith("HOD"),
 };
-const ORDER = ["code","name","phone","dept","email","doj","dob"];
+const ORDER = ["code","name","phone","dept","email","doj","dob","hod"];
 function rowsToRecords(rows){
   const out=[]; let cols=null;
   rows.forEach(cells=>{
@@ -173,8 +180,8 @@ function rowsToRecords(rows){
     }
     let c=cols;
     if(!c){
-      if(cells.length>=3&&cells.length<=7){ c={}; ORDER.slice(0,cells.length).forEach((f,i)=>c[f]=i); }
-      else if(cells.length>=8) c={code:1,name:3,dept:4,phone:6,doj:7};
+      if(cells.length>=3&&cells.length<=ORDER.length){ c={}; ORDER.slice(0,cells.length).forEach((f,i)=>c[f]=i); }
+      else if(cells.length>ORDER.length) c={code:1,name:3,dept:4,phone:6,doj:7};
     }
     if(!c){ out.push({raw:cells.join(" | "), error:"Expected columns: code, name, phone (then department, email, joining date, birth date)"}); return; }
     if(c.name!==undefined&&/^\d*$/.test(cells[c.name]||"")) return;   // title rows and the column-number row have no name
@@ -199,6 +206,7 @@ function buildPreview(records){
     if(r.email!==undefined) f.email=normEmail(r.email);
     if(r.doj!==undefined) f.doj=normDate(r.doj);
     if(r.dob!==undefined) f.dob=normDate(r.dob);
+    if(r.hod!==undefined) f.hod=normHod(r.hod);
     if(!code) reason="Invalid employee code";
     else if(seen[code]) reason="Code appears twice in this upload";
     else if((r.name!==undefined||!c)&&!f.name) reason="Name is missing";
@@ -207,6 +215,7 @@ function buildPreview(records){
     else if(f.email===null) reason="Invalid email address";
     else if(f.doj===null) reason="Joining date not understood: "+r.doj;
     else if(f.dob===null) reason="Birth date not understood: "+r.dob;
+    else if(f.hod===null) reason="Invalid HOD email: "+r.hod;
     else { const dob=f.dob!==undefined?f.dob:c&&c.dob, doj=f.doj!==undefined?f.doj:c&&c.doj;
            if(dob&&doj&&dob>=doj) reason="Birth date is not before the joining date"; }
     const row={code:code||String(r.code||""), f,
@@ -254,7 +263,7 @@ function applyPreview(){
 }
 function saveForm(){
   const g=id=>document.getElementById(id).value;
-  const f={ code:g("f-code"), name:g("f-name"), phone:g("f-phone"), dept:g("f-dept"), email:g("f-email"), doj:g("f-doj"), dob:g("f-dob") };
+  const f={ code:g("f-code"), name:g("f-name"), phone:g("f-phone"), dept:g("f-dept"), email:g("f-email"), doj:g("f-doj"), dob:g("f-dob"), hod:g("f-hod") };
   state.form=f;
   const row=buildPreview([f])[0];   // the form sends every field, so a blank field clears it
   if(row.status==="bad"){ toast(row.reason, false); return; }
@@ -286,14 +295,14 @@ function applyDelete(){
 }
 function exportCsv(){
   const q=v=>`"${String(v||"").replace(/"/g,'""')}"`;
-  const lines=["Code,Name,Phone,Department,Email,Date of joining,Date of birth"].concat(state.employees.map(e=>
-    [e.code,q(e.name),e.phone,q(e.dept),q(e.email),showDate(e.doj),showDate(e.dob)].join(",")));
+  const lines=["Code,Name,Phone,Department,Email,Date of joining,Date of birth,HOD email"].concat(state.employees.map(e=>
+    [e.code,q(e.name),e.phone,q(e.dept),q(e.email),showDate(e.doj),showDate(e.dob),q(e.hod)].join(",")));
   const a=document.createElement("a");
   a.href=URL.createObjectURL(new Blob([lines.join("\n")], {type:"text/csv"})); a.download="stl_employee_phones.csv"; a.click();
 }
 function visible(){
   const q=state.search.trim().toUpperCase(); const shared=sharedPhones();
-  return state.employees.filter(e=>(!q||e.code.includes(q)||e.name.toUpperCase().includes(q)||e.phone.includes(q)||(e.email||"").toUpperCase().includes(q))
+  return state.employees.filter(e=>(!q||e.code.includes(q)||e.name.toUpperCase().includes(q)||e.phone.includes(q)||(e.email||"").toUpperCase().includes(q)||(e.hod||"").toUpperCase().includes(q))
     &&(!state.sharedOnly||shared[e.phone]>1)
     &&(!state.deptFilter||(state.deptFilter==="-"?!e.dept:e.dept===state.deptFilter)));
 }
@@ -314,9 +323,9 @@ function renderTable(){
       <td class="mono">${esc(e.code)}</td><td>${esc(e.name)}</td>
       <td class="mono">${esc(e.phone)} ${shared[e.phone]>1?'<span class="pill p-shared">shared</span>':""}</td>
       <td>${esc(e.dept||"")}</td><td>${esc(e.email||"")}</td>
-      <td class="mono">${showDate(e.doj)}</td><td class="mono">${showDate(e.dob)}</td>
+      <td class="mono">${showDate(e.doj)}</td><td class="mono">${showDate(e.dob)}</td><td>${esc(e.hod||"")}</td>
       <td><button class="link" onclick="editRow('${esc(e.code)}')">Edit</button></td></tr>`).join("")
-    : `<tr><td colspan="9" style="text-align:center;color:#64748b;padding:24px">${state.employees.length?"No match":"No employees yet. Use Bulk add / update to upload the list."}</td></tr>`;
+    : `<tr><td colspan="10" style="text-align:center;color:#64748b;padding:24px">${state.employees.length?"No match":"No employees yet. Use Bulk add / update to upload the list."}</td></tr>`;
 }
 function pill(s){ return {new:'<span class="pill p-new">New</span>',chg:'<span class="pill p-chg">Changed</span>',same:'<span class="pill p-same">No change</span>',bad:'<span class="pill p-bad">Invalid</span>'}[s]; }
 
@@ -341,6 +350,9 @@ function render(){
         <div class="grow"><label>Email</label><input type="text" id="f-email" value="${esc(state.form.email||"")}" inputmode="email" autocomplete="off"></div>
         <div style="width:160px"><label>Date of joining</label><input type="date" id="f-doj" value="${esc(state.form.doj||"")}"></div>
         <div style="width:160px"><label>Date of birth</label><input type="date" id="f-dob" value="${esc(state.form.dob||"")}"></div>
+      </div>
+      <div class="row">
+        <div class="grow"><label>HOD email (staff and managers; several can be separated by commas)</label><input type="text" id="f-hod" value="${esc(state.form.hod||"")}" inputmode="email" autocomplete="off" placeholder="agmweaving@saratextiles.com"></div>
         <button class="btn" onclick="saveForm()" ${dis}>Save</button>
       </div>
     </div>
@@ -355,7 +367,7 @@ function render(){
       </div>
       <div class="hint" style="margin-top:8px"><span id="shown"></span>. A number marked "shared" belongs to more than one employee; absence messages are not sent to shared numbers.</div>
       <div style="overflow-x:auto"><table>
-        <thead><tr><th style="width:34px"><input type="checkbox" onchange="toggleAll(this.checked)" title="Select all shown"></th><th>Code</th><th>Name</th><th>Phone</th><th>Department</th><th>Email</th><th>Joined</th><th>Born</th><th></th></tr></thead>
+        <thead><tr><th style="width:34px"><input type="checkbox" onchange="toggleAll(this.checked)" title="Select all shown"></th><th>Code</th><th>Name</th><th>Phone</th><th>Department</th><th>Email</th><th>Joined</th><th>Born</th><th>HOD email</th><th></th></tr></thead>
         <tbody id="tbl"></tbody>
       </table></div>
     </div>`;
@@ -370,9 +382,9 @@ function render(){
         <div class="hint">${nNew} new, ${nChg} changed, ${nSame} with no change, ${nBad} invalid. Invalid rows are skipped; nothing is saved until you press the button.</div>
         <div class="row"><button class="btn" onclick="applyPreview()" ${(nNew+nChg)&&!state.busy?"":"disabled"}>Save ${nNew+nChg} record${nNew+nChg===1?"":"s"}</button>
           <button class="btn sec" onclick="state.preview=null;render()">Cancel</button></div>
-        <div class="scroll"><table><thead><tr><th>Result</th><th>Code</th><th>Name</th><th>Phone</th><th>Department</th><th>Email</th><th>Joined</th><th>Born</th><th>Note</th></tr></thead><tbody>
+        <div class="scroll"><table><thead><tr><th>Result</th><th>Code</th><th>Name</th><th>Phone</th><th>Department</th><th>Email</th><th>Joined</th><th>Born</th><th>HOD email</th><th>Note</th></tr></thead><tbody>
         ${p.filter(r=>r.status!=="same").slice(0,1500).map(r=>`<tr><td>${pill(r.status)}</td><td class="mono">${esc(r.code)}</td><td>${esc(r.name)}</td><td class="mono">${esc(r.phone)}</td>
-          <td>${esc(r.f.dept||"")}</td><td>${esc(r.f.email||"")}</td><td class="mono">${showDate(r.f.doj)}</td><td class="mono">${showDate(r.f.dob)}</td>
+          <td>${esc(r.f.dept||"")}</td><td>${esc(r.f.email||"")}</td><td class="mono">${showDate(r.f.doj)}</td><td class="mono">${showDate(r.f.dob)}</td><td>${esc(r.f.hod||"")}</td>
           <td class="hint">${esc(r.reason||r.was||"")}</td></tr>`).join("")}
         </tbody></table></div></div>`;
     }
@@ -380,7 +392,7 @@ function render(){
     <div class="card">
       <h2>Bulk add / update</h2>
       <div class="hint">Upload an Excel or CSV file with a header row, or paste rows copied from Excel in this column order:
-        code, name, phone, department, email, date of joining, date of birth (you can stop after phone, or after any later column).
+        code, name, phone, department, email, date of joining, date of birth, HOD email (you can stop after phone, or after any later column).
         Columns that are not in the file are left as they are, so a sheet with only CODE and DEPARTMENT fills in departments without touching anything else.
         Dates can be dd/mm/yyyy. Codes already in the list are updated; new codes are added. Nobody is deleted by an upload.</div>
       <div class="row"><div><label>Upload a file</label><input type="file" accept=".xlsx,.xls,.csv" onchange="previewFile(this)"></div></div>

@@ -12,7 +12,7 @@ const EMP_KEY = "employees:nalagarh";
 const EMP_ROLES = ["hr","admin"];
 const EMP_MAX_BATCH = 5000;
 const EMP_BACKUP_TTL = 2592000;
-const EMP_OPTIONAL = ["dept","email","doj","dob"];
+const EMP_OPTIONAL = ["dept","email","doj","dob","hod"];
 // Department names exactly as Savior TOS spells them, so a record lines up with the attendance report.
 const EMP_DEPTS = ["ADMINISTRATION","BATHROBE","CARTOON PACKING","COMMERCIAL","DESIGNING","ENGINEERING","FABRIC DYEING",
   "FINISHING","GODOWN","GREIGH FOLDING","HUMAN RESOURCE","I.M.S","INFORMATION TECHNOLOGY","KNITTING","LAB","MACHINE LINE",
@@ -203,6 +203,9 @@ if(path==="/employees/bulk"&&request.method==="POST"){
     if(has("phone")||!cur){const v=has("phone")?str("phone"):"";if(!/^[6-9]\d{9}$/.test(v))return err("Phone must be a 10-digit mobile number");f.phone=v;}
     if(has("dept")){const v=str("dept").toUpperCase();if(v&&EMP_DEPTS.indexOf(v)===-1)return err("Unknown department: "+v);f.dept=v;}
     if(has("email")){const v=str("email").toLowerCase();if(v&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v))return err("Invalid email address");f.email=v;}
+    // A staff member's HOD: the address their absence and late-arrival reports go to. Up to three, comma-separated.
+    if(has("hod")){const list=str("hod").toLowerCase().split(/[\s,;]+/).filter(Boolean);
+      if(list.length>3||list.some(e=>!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)))return err("Invalid HOD email address");f.hod=[...new Set(list)].join(", ");}
     for(const k of ["doj","dob"]){if(!has(k))continue;const v=str(k);
       if(v&&!(/^\d{4}-\d{2}-\d{2}$/.test(v)&&!isNaN(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v))return err((k==="doj"?"Date of joining":"Date of birth")+" must be a real date");
       if(v&&(v>today||v<"1940-01-01"))return err((k==="doj"?"Date of joining":"Date of birth")+" is out of range");f[k]=v;}
@@ -224,6 +227,56 @@ if(path==="/employees/bulk"&&request.method==="POST"){
     dir.list[r.code]=rec;}
   dir.updatedAt=now;await env.AUTH_KV.put(EMP_KEY,JSON.stringify(dir));
   return json({ok:true,...out,total:Object.keys(dir.list).length});}
+
+/* ---------- Card images for WhatsApp template headers ---------- */
+
+// The WhatsApp Cloud API sends an image by URL: Meta fetches it itself, unauthenticated, so
+// these URLs cannot be access-controlled. They are instead unguessable (128 bits of randomness)
+// and short-lived, so a card is reachable only for about as long as the send needs it.
+// R2, not KV: Meta fetches within seconds of the send and KV takes up to 60s to propagate
+// globally, which would 404 a fresh card. R2 reads are strongly consistent.
+const CARD_MAX_BYTES = 5 * 1024 * 1024;          // Meta's own limit for template header images
+const CARD_TTL_SECONDS = 30 * 60;                 // long enough for a send and its retries
+
+// The jobs that render cards (greetings, MIS dept table) have no OTP session, so they present
+// a write-only service token. This token can only create a card; it cannot read one back.
+if(path==="/card"&&request.method==="PUT"){
+  const svc=request.headers.get("X-Service-Token");
+  if(!(svc&&env.CARD_WRITE_TOKEN&&svc===env.CARD_WRITE_TOKEN))return json({ok:false,error:"Unauthorized"},401);
+  const ct=(request.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase();
+  if(ct!=="image/png"&&ct!=="image/jpeg")return json({ok:false,error:"Only image/png or image/jpeg"},400);
+  const body=await request.arrayBuffer();
+  if(!body.byteLength)return json({ok:false,error:"Empty body"},400);
+  if(body.byteLength>CARD_MAX_BYTES)return json({ok:false,error:"Image is larger than 5 MB"},413);
+  const id=[...crypto.getRandomValues(new Uint8Array(16))].map(b=>b.toString(16).padStart(2,"0")).join("");
+  const expiresAt=new Date(Date.now()+CARD_TTL_SECONDS*1000).toISOString();
+  await env.CARDS.put(id,body,{httpMetadata:{contentType:ct},customMetadata:{expiresAt}});
+  return json({ok:true,id,url:url.origin+"/card/"+id,expiresAt});}
+
+// Public by necessity - this is the URL Meta fetches. Unguessable id, and expired cards are
+// gone whether or not the bucket's lifecycle rule has caught up with them yet.
+if(path.startsWith("/card/")&&request.method==="GET"){
+  const id=path.slice("/card/".length);
+  if(!/^[0-9a-f]{32}$/.test(id))return new Response("Not found",{status:404});
+  const obj=await env.CARDS.get(id);
+  if(!obj)return new Response("Not found",{status:404});
+  const expiresAt=obj.customMetadata&&obj.customMetadata.expiresAt;
+  if(expiresAt&&Date.parse(expiresAt)<Date.now()){await env.CARDS.delete(id);return new Response("Not found",{status:404});}
+  return new Response(obj.body,{headers:{
+    "Content-Type":(obj.httpMetadata&&obj.httpMetadata.contentType)||"image/png",
+    "Cache-Control":"private, max-age=300",
+    "X-Robots-Tag":"noindex, nofollow, noarchive",
+    "X-Content-Type-Options":"nosniff"}});}
+
+// A job deletes its own card once the send is done, so a card normally outlives its send by
+// seconds. The lifecycle rule is the backstop for a job that dies mid-run.
+if(path.startsWith("/card/")&&request.method==="DELETE"){
+  const svc=request.headers.get("X-Service-Token");
+  if(!(svc&&env.CARD_WRITE_TOKEN&&svc===env.CARD_WRITE_TOKEN))return json({ok:false,error:"Unauthorized"},401);
+  const id=path.slice("/card/".length);
+  if(!/^[0-9a-f]{32}$/.test(id))return json({ok:false,error:"Not found"},404);
+  await env.CARDS.delete(id);
+  return json({ok:true});}
 
 /* ---------- Inspector survey ---------- */
 

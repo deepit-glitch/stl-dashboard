@@ -17,7 +17,15 @@ enabled = true
 binding = "AUTH_KV"
 id = "6a9d1e6415a84bd7b96ec22ab1faa98c"   # STL_AUTH
 
+# Card images for WhatsApp template headers. R2 rather than KV because Meta fetches the URL
+# within seconds of a send, possibly from another region, and KV writes take up to 60s to
+# propagate globally - a card would 404 intermittently. R2 reads are strongly consistent.
+[[r2_buckets]]
+binding = "CARDS"
+bucket_name = "stl-cards"
+
 # Secrets (NOT in this file — set with `wrangler secret put`):
 #   TWOFACTOR_KEY          2Factor.in API key, used by sendOTP()
 #   EMPLOYEES_READ_TOKEN   read-only token the absence-alert job sends as X-Service-Token
 #   DIRECTORY_READ_TOKEN   read-only token automations send as X-Service-Token to GET /recipients
+#   CARD_WRITE_TOKEN       write-only token the greetings/MIS jobs send as X-Service-Token to PUT /card
