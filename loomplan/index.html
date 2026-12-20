@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sara Textiles - Loom Plan Status</title>
+<link rel="stylesheet" href="../inspect/style.css?v=20260717">
+<script src="config.js?v=20261220"></script>
+<style>
+body{padding:20px 12px}
+.card.wide{max-width:1240px;margin:0 auto;padding:28px 26px}
+.asof{font-size:12px;color:#64748b;margin-top:3px}
+.tiles{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:18px 0 6px}
+.tile{border-radius:12px;padding:12px 14px;cursor:pointer;border:2px solid transparent;background:#f8fafc}
+.tile.on{border-color:#0f172a}
+.tile .n{font-size:26px;font-weight:800;line-height:1.1}
+.tile .t{font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:#64748b;margin-top:2px}
+.t-red{background:#fef2f2}.t-red .n{color:#dc2626}
+.t-amber{background:#fffbeb}.t-amber .n{color:#d97706}
+.t-green{background:#f0fdf4}.t-green .n{color:#16a34a}
+.t-woven{background:#f1f5f9}.t-woven .n{color:#475569}
+.t-behind{background:#eef2ff}.t-behind .n{color:#4338ca}
+.mill{background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px;font-size:12px;color:#475569;line-height:1.6;margin:10px 0}
+.mill b{color:#0f172a}
+.tabs{display:flex;gap:6px;margin:16px 0 10px;flex-wrap:wrap;align-items:center}
+.tab{border:none;background:#f1f5f9;color:#475569;font-weight:700;font-size:13px;padding:8px 14px;border-radius:8px;cursor:pointer}
+.tab.on{background:#0f172a;color:#fff}
+.tabs input,.tabs select{width:auto;padding:7px 10px;font-size:13px;margin-left:auto}
+.tabs select{margin-left:6px}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{font-size:10px;letter-spacing:1px;text-transform:uppercase;color:#64748b;text-align:left;padding:8px 8px;border-bottom:2px solid #e2e8f0;white-space:nowrap}
+td{padding:8px 8px;border-bottom:1px solid #f1f5f9;vertical-align:top}
+tr.o{cursor:pointer}
+tr.o:hover td{background:#f8fafc}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.dot{display:inline-block;width:12px;height:12px;border-radius:50%;vertical-align:-1px}
+.d-red{background:#dc2626}.d-amber{background:#f59e0b}.d-green{background:#16a34a}.d-woven{background:#94a3b8}.d-unplanned{background:#e2e8f0;border:1px solid #94a3b8}
+.so{font-family:monospace;font-weight:700;font-size:13px}
+.late{color:#dc2626;font-weight:700}
+.ok{color:#16a34a;font-weight:700}
+.bar{position:relative;height:8px;background:#f1f5f9;border-radius:4px;width:120px;margin-top:5px}
+.bar i{position:absolute;left:0;top:0;bottom:0;background:#6366f1;border-radius:4px}
+.bar s{position:absolute;top:-3px;bottom:-3px;width:2px;background:#0f172a}
+.small{font-size:11px;color:#94a3b8}
+.tag{display:inline-block;font-size:10px;font-weight:800;letter-spacing:.5px;padding:2px 6px;border-radius:5px;background:#eef2ff;color:#4338ca;margin-left:4px}
+.tag.est{background:#fef3c7;color:#92400e}
+tr.det td{background:#f8fafc;padding:4px 8px 12px 34px}
+tr.det table{font-size:12px;background:#fff;border-radius:8px}
+.next{font-size:12px;color:#475569;line-height:1.6}
+.next .so{font-size:12px}
+.dev{color:#b45309;font-weight:700}
+.nw{white-space:nowrap}
+.next .small{white-space:nowrap}
+.rules{font-size:12px;color:#64748b;line-height:1.7;margin-top:18px;border-top:1px solid #e2e8f0;padding-top:12px}
+@media(max-width:700px){.tiles{grid-template-columns:repeat(3,1fr)}.card.wide{padding:20px 14px}}
+</style>
+</head>
+<body>
+<div class="card wide">
+  <div class="topbar">
+    <div><h1>Loom plan status</h1><div class="asof" id="asof"></div></div>
+    <div style="text-align:right"><div class="who" id="who"></div><button class="linkbtn" onclick="logout()">Log out</button></div>
+  </div>
+
+  <div id="denied" class="empty" style="display:none">This page is for PPC, weaving and management. Ask the admin for access.</div>
+  <div id="msg" class="empty" style="display:none"></div>
+
+  <div id="app" style="display:none">
+    <div class="tiles" id="tiles"></div>
+    <div class="mill" id="mill"></div>
+
+    <div class="tabs">
+      <button class="tab on" id="tab-orders" onclick="view('orders')">Orders</button>
+      <button class="tab" id="tab-looms" onclick="view('looms')">Looms</button>
+      <input type="text" id="q" placeholder="Search order / design / loom" oninput="draw()">
+      <select id="weave" onchange="draw()"><option value="">Dobby + jacquard</option><option value="D">Dobby</option><option value="J">Jacquard</option></select>
+    </div>
+    <div class="scroll"><table id="tbl"></table></div>
+    <div class="rules" id="rules"></div>
+  </div>
+</div>
+<script>
+var W = window.LOOMPLAN_WORKER, TOKEN = localStorage.getItem("stl_token");
+var ROLES = ["ppc","weaving","admin","management"];
+var D = null, VIEW = "orders", FILTER = "", OPEN = {};
+function el(id){return document.getElementById(id);}
+function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];});}
+function api(path){return fetch(W+path,{headers:{"X-Session-Token":TOKEN}});}
+function logout(){fetch(W+"/auth/logout",{method:"POST",headers:{"X-Session-Token":TOKEN}}).catch(function(){});localStorage.removeItem("stl_token");location.href="../login.html";}
+var MON=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+function day(s){if(!s)return "&mdash;";var p=s.slice(0,10).split("-");return +p[2]+" "+MON[+p[1]-1];}
+function dayt(s){if(!s)return "&mdash;";return day(s)+' <span class="small">'+s.slice(11,16)+"</span>";}
+function n(v){return v==null?"&mdash;":Math.round(v).toLocaleString("en-IN");}
+function slack(v){if(v==null)return "&mdash;";var t=(v>0?"+":"")+v.toFixed(1)+" d";return '<span class="'+(v<0?"late":"ok")+'">'+t+"</span>";}
+var NAMES={red:"Red - late",amber:"Amber - in free days",green:"Green - on time",woven:"Woven",unplanned:"Not planned"};
+function dot(s){return '<span class="dot d-'+s+'" title="'+NAMES[s]+'"></span>';}
+
+function tiles(){var c=D.counts||{};var t=[["red","Late (red)"],["amber","In free days"],["green","On time"],["woven","Woven"],["behind","Behind plan"]];
+  el("tiles").innerHTML=t.map(function(x){var v=x[0]==="behind"?D.behind:(c[x[0]]||0);
+    return '<div class="tile t-'+x[0]+(FILTER===x[0]?" on":"")+'" onclick="pick(\''+x[0]+'\')"><div class="n">'+v+'</div><div class="t">'+x[1]+"</div></div>";}).join("");}
+function pick(f){FILTER=FILTER===f?"":f;if(VIEW!=="orders")view("orders");tiles();draw();}
+function view(v){VIEW=v;el("tab-orders").classList.toggle("on",v==="orders");el("tab-looms").classList.toggle("on",v==="looms");draw();}
+
+function jobsOf(so){return D.jobs.filter(function(j){return j.so===so;});}
+function matchOrder(o,q){if(!q)return true;if(o.so.indexOf(q)>=0)return true;
+  return jobsOf(o.so).some(function(j){return (j.design||"").toLowerCase().indexOf(q)>=0||(j.looms||[]).some(function(l){return l.toLowerCase()===q;});});}
+function drawOrders(){var q=el("q").value.trim().toLowerCase(),w=el("weave").value;
+  var rows=D.orders.filter(function(o){if(FILTER==="behind"?!o.behind:(FILTER&&o.status!==FILTER))return false;if(w&&(o.weave||"").indexOf(w)<0)return false;return matchOrder(o,q);});
+  var h="<tr><th></th><th>Order</th><th>Weave</th><th>Ex-factory</th><th>Weave by</th><th>Projected finish</th><th class=num>Slack</th><th>Woven vs plan to date</th><th class=num>Kg ordered</th><th>Designs</th></tr>";
+  if(!rows.length){el("tbl").innerHTML=h+'<tr><td colspan="10" class="empty">No orders match.</td></tr>';return;}
+  el("tbl").innerHTML=h+rows.map(function(o){var pw=o.pct_woven||0,pp=o.pct_planned||0;
+    var r='<tr class="o" onclick="tog(\''+o.so+'\')"><td>'+dot(o.status)+'</td><td><span class="so">'+o.so+"</span>"+(o.behind?'<span class="tag">BEHIND</span>':"")+"</td><td>"+esc(o.weave)+"</td><td class=nw>"+day(o.ex_factory)+"</td><td class=nw>"+day(o.weave_by)+"</td><td class=nw>"+dayt(o.finish)+'</td><td class="num">'+slack(o.slack_days)+
+      "</td><td>"+pw.toFixed(0)+"% woven &middot; plan "+pp.toFixed(0)+'%<div class="bar"><i style="width:'+Math.min(100,pw)+'%"></i><s style="left:'+Math.min(100,pp)+'%"></s></div></td><td class="num">'+n(o.kg_ordered)+"</td><td>"+o.designs+(o.late_designs?' <span class="small">('+o.late_designs+" late)</span>":"")+"</td></tr>";
+    if(OPEN[o.so])r+='<tr class="det"><td colspan="10">'+jobTable(jobsOf(o.so))+"</td></tr>";return r;}).join("");}
+function jobTable(js){return '<table><tr><th></th><th>Design</th><th>Quality</th><th class=num>Ordered</th><th class=num>Woven</th><th class=num>Left</th><th>Weave by</th><th>Projected finish</th><th class=num>Slack</th><th>Looms</th></tr>'+
+  js.map(function(j){var u=j.unit==="m"?" m":"";return "<tr><td>"+dot(j.status)+'</td><td class="so">'+esc(j.design)+(j.behind?'<span class="tag">BEHIND</span>':"")+(j.estimated?'<span class="tag est" title="Pile/reed specs or width estimated: SAP spec sheet incomplete">SPEC EST.</span>':"")+"</td><td>"+esc(j.quality)+'</td><td class="num">'+n(j.ordered)+u+'</td><td class="num">'+n(j.produced)+'</td><td class="num">'+n(j.remaining)+"</td><td class=nw>"+day(j.weave_by)+"</td><td class=nw>"+(j.status==="unplanned"?esc(j.note):dayt(j.finish))+'</td><td class="num">'+slack(j.slack_days)+"</td><td>"+esc((j.looms||[]).join(", "))+"</td></tr>";}).join("")+"</table>";}
+function tog(so){OPEN[so]=!OPEN[so];draw();}
+
+function drawLooms(){var q=el("q").value.trim().toLowerCase(),w=el("weave").value;
+  var rows=D.looms.filter(function(l){if(w&&l.kind!==w)return false;if(!q)return true;
+    return l.loom.toLowerCase()===q||l.next.some(function(x){return x.so.indexOf(q)>=0||x.design.toLowerCase().indexOf(q)>=0;})||(l.running&&(l.running.so.indexOf(q)>=0||l.running.design.toLowerCase().indexOf(q)>=0));});
+  var h="<tr><th>Loom</th><th class=num>Width</th><th class=num>Plan kg/day</th><th class=num>Last 30 days kg/day</th><th>Last posted in SAP</th><th>Plan, today</th><th>Next in the plan (projected)</th><th>Busy until</th></tr>";
+  el("tbl").innerHTML=h+rows.map(function(l){var run=l.running,pn=l.plan_now;
+    var dev=run&&pn&&(run.so!==pn.so||run.design!==pn.design);
+    return '<tr><td class="so">'+l.loom+'</td><td class="num">'+(l.width||"")+'</td><td class="num">'+n(l.rate_plan)+'</td><td class="num">'+n(l.rate_actual)+"</td><td>"+(run?'<span class="so'+(dev?" dev":"")+'">'+esc(run.so)+" "+esc(run.design)+'</span><div class="small">'+day(run.day)+"</div>":'<span class="small">nothing in 30 days</span>')+
+      "</td><td>"+(pn?'<span class="so">'+esc(pn.so)+" "+esc(pn.design)+"</span>":'<span class="small">&mdash;</span>')+'</td><td class="next">'+(l.next.length?l.next.map(function(x){return '<span class="so">'+esc(x.so)+" "+esc(x.design)+"</span> "+n(x.kg)+' kg <span class="small">'+day(x.start)+"&ndash;"+day(x.end)+"</span>";}).join("<br>"):'<span class="small">no planned work left</span>')+"</td><td>"+dayt(l.busy_until)+"</td></tr>";}).join("");}
+
+function draw(){if(VIEW==="orders")drawOrders();else drawLooms();}
+
+(async function(){
+  if(!TOKEN){location.href="../login.html";return;}
+  try{var r=await api("/auth/session");var s=await r.json();if(!s.ok){location.href="../login.html";return;}
+    el("who").textContent=s.name||"";if(ROLES.indexOf(s.role)<0){el("denied").style.display="block";return;}
+    r=await api("/loomplan/data");var d=await r.json();
+    if(r.status===401){location.href="../login.html";return;}
+    if(!d.ok){el("msg").textContent=d.error||"Could not load";el("msg").style.display="block";return;}
+    D=d.data;}
+  catch(e){el("msg").textContent="Network error - please reload.";el("msg").style.display="block";return;}
+  el("asof").innerHTML="As of "+day(D.as_of)+" &middot; SAP production to "+day(D.sap_latest_posting)+" &middot; "+esc(D.plan.name)+" (made "+day(D.plan.made)+") &middot; updated "+dayt(D.generated_at);
+  var m=D.mill;
+  el("mill").innerHTML=m?"Mill output, last "+m.days+" days: <b>"+n(m.actual_kg_day)+" kg/day</b> posted in SAP, against <b>"+n(m.plan_kg_day)+" kg/day</b> the plan assumes ("+Math.round(m.share*100)+"%). Projected finishes use the plan's loom speeds, so if the mill keeps running below plan speed, real finishes will be later than shown.":"";
+  var R=D.rules;
+  el("rules").innerHTML='<b>How to read this.</b> '+dot("green")+" "+esc(R.green)+". "+dot("amber")+" "+esc(R.amber)+". "+dot("red")+" "+esc(R.red)+
+    '. <span class="tag">BEHIND</span> '+esc(R.behind)+". Projected finish: each loom's remaining planned work, in plan order, re-timed from today at "+esc(R.speed)+
+    ". Woven = the higher of goods receipt and loom confirmations in SAP. Click an order for its designs; slack is days before (+) or after (&minus;) the weave-by date. On the Looms tab, an order in <span class=\"dev\">orange</span> is what the loom last posted in SAP, where that differs from what the plan has on the loom today.";
+  tiles();el("app").style.display="block";draw();
+})();
+</script>
+</body>
+</html>

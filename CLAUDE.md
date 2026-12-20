@@ -88,6 +88,7 @@ const DAILY_DJ  = { 'Jun-26': { dates, weaving, dobby, jacquard } } // Dobby/Jac
 | `inspect/` | **Inspector Survey app** — a *separate* dashboard at `/inspect/`, own login, own localStorage namespace (`insp_*`). See "Inspector Survey" below |
 | `matcode/` | **Material Code Request app** — a *public* form at `/matcode/` (no login) for departments to ask EDP for new SAP material codes. See "Material Code Requests" below |
 | `yarnreq/` | **Yarn requirement requests** — PPC pastes or uploads sales orders; the Mac mini job `~/stl-yarnreq` emails the yarn requirement Excel. Login roles `ppc`, `admin`, `management` only. See `worker/README.md` → Yarn requirement requests |
+| `loomplan/` | **Loom plan status** — red/amber/green per order, projected weaving finish, loom view. Read-only; data uploaded each morning by the Mac mini job `~/stl-loomplan` (SAP production against the loom plan). Roles `ppc`, `weaving`, `management`, `admin`. See `worker/README.md` → Loom plan status |
 | `worker/` | **Cloudflare Worker source** — the auth/KV backend for every page above. Deploy from here (`npx wrangler deploy`); secrets via `wrangler secret put`. See `worker/README.md` |
 
 ---

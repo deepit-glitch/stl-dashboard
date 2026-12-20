@@ -235,3 +235,16 @@ authenticates both directions. `YARNREQ_HOOK_URL` is a plain var in `wrangler.to
 - `Access-Control-Allow-Origin` is `*`. Tightening it to the Pages origin would break local
   testing against `python3 -m http.server` — left open deliberately; auth is by token, not origin.
 - Any authenticated session can write `manpower:` (no role check). Pre-existing behaviour.
+
+## Loom plan status (`/loomplan/`)
+
+Read-only page for PPC, weaving, management and admin (`LP_ROLES`). The Mac mini job
+`~/stl-loomplan` (launchd `com.saratextiles.loomplan`, 08:30 and 15:00) reads SAP, puts production
+against the loom plan and uploads the result.
+
+| Endpoint | Who | What |
+|---|---|---|
+| `PUT /loomplan/data` | job, `X-Service-Token` = secret `LOOMPLAN_SERVICE_TOKEN` | stores `loomplan:latest` and `loomplan:snap:{as_of}` (180 days); body max 5 MB |
+| `GET /loomplan/data[?date=YYYY-MM-DD]` | `LP_ROLES` session | latest, or that day's copy |
+
+The token is write-only to this one key family; the job holds it in keychain `stl-loomplan-token`.

@@ -31,6 +31,7 @@ bucket_name = "stl-cards"
 #   CARD_WRITE_TOKEN       write-only token the greetings/MIS jobs send as X-Service-Token to PUT /card
 #   YARNREQ_SERVICE_TOKEN  shared by the Worker and the yarn-requirement job on the Mac mini (~/stl-yarnreq):
 #                          the job sends it to /yarnreq/queue, /status and /file; the Worker sends it on the ping
+#   LOOMPLAN_SERVICE_TOKEN write-only token the loom-plan job on the Mac mini (~/stl-loomplan) sends to PUT /loomplan/data
 
 # Where a new yarn-requirement request pings the Mac mini: its Cloudflare Tunnel (see ~/stl-yarnreq/README.md).
 [vars]

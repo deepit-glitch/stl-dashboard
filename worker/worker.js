@@ -41,6 +41,10 @@ const YR_ROLES = ["ppc","admin","management"];
 const YR_MAX_ORDERS = 150;
 const YR_FILE_TTL = 7776000;
 const YR_FILE_MAX = 10485760;
+// Loom plan status (/loomplan/): who may view it (Deepit, 2026-12-20: PPC, weaving, management, admin).
+const LP_ROLES = ["ppc","weaving","admin","management"];
+const LP_MAX = 5242880;
+const LP_SNAP_TTL = 15552000;
 const LOGIN_ROLES = ["admin","management"].concat(Object.keys(ROLE_DEPT)).concat(WEB_ROLES);
 function json(data, status=200){return new Response(JSON.stringify(data),{status,headers:{"Content-Type":"application/json",...CORS}});}
 function rand6(){const a=new Uint32Array(1);crypto.getRandomValues(a);return String(100000+(a[0]%900000));}
@@ -491,4 +495,26 @@ if(yrf&&request.method==="GET"){
   if(!got.value)return json({ok:false,error:"The file has expired (kept 90 days). It is still in the email."},404);
   const name=(got.metadata&&got.metadata.name)||"Yarn_Requirement.xlsx";
   return new Response(got.value,{headers:{"Content-Type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","Content-Disposition":'attachment; filename="'+name+'"',...CORS}});}
+/* ---------- Loom plan status (/loomplan/) ---------- */
+
+// The job on the Mac mini (~/stl-loomplan) reads SAP every morning, puts each loom's production
+// against the loom plan and uploads the result here: the latest copy, plus one per day (kept
+// 180 days) so a past morning's picture can be looked at again. Staff in LP_ROLES read it.
+function lpService(request,env){const t=request.headers.get("X-Service-Token");return !!(t&&env.LOOMPLAN_SERVICE_TOKEN&&t===env.LOOMPLAN_SERVICE_TOKEN);}
+if(path==="/loomplan/data"&&request.method==="PUT"){
+  if(!lpService(request,env))return json({ok:false,error:"Unauthorized"},401);
+  const text=await request.text();
+  if(!text||text.length>LP_MAX)return json({ok:false,error:"Missing or too large"},400);
+  let d;try{d=JSON.parse(text);}catch(e){return json({ok:false,error:"Not JSON"},400);}
+  if(!d||!/^\d{4}-\d{2}-\d{2}$/.test(d.as_of||"")||!Array.isArray(d.orders))return json({ok:false,error:"Not a loom plan status"},400);
+  await env.AUTH_KV.put("loomplan:latest",text);
+  await env.AUTH_KV.put("loomplan:snap:"+d.as_of,text,{expirationTtl:LP_SNAP_TTL});
+  return json({ok:true,as_of:d.as_of,orders:d.orders.length});}
+if(path==="/loomplan/data"&&request.method==="GET"){
+  if(!await requireStaff(request,env,LP_ROLES))return json({ok:false,error:"Unauthorized"},401);
+  const day=url.searchParams.get("date");
+  if(day&&!/^\d{4}-\d{2}-\d{2}$/.test(day))return json({ok:false,error:"Invalid date"},400);
+  const raw=await env.AUTH_KV.get(day?"loomplan:snap:"+day:"loomplan:latest");
+  if(!raw)return json({ok:false,error:day?"No status kept for "+day:"No loom plan status yet"},404);
+  return new Response('{"ok":true,"data":'+raw+'}',{headers:{"Content-Type":"application/json",...CORS}});}
 return json({ok:false,error:"Not found"},404);}};
