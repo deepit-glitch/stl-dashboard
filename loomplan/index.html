@@ -51,6 +51,18 @@ tr.det table{font-size:12px;background:#fff;border-radius:8px}
 .next .so{font-size:12px}
 .dev{color:#b45309;font-weight:700}
 .nw{white-space:nowrap}
+.demo{background:#fffbeb;border:2px solid #f59e0b;border-radius:12px;padding:12px 16px;font-size:13px;color:#78350f;line-height:1.6;margin-top:16px}
+.demo b{color:#451a03}
+.demo .row{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-top:8px}
+.meter{flex:1;min-width:200px;height:10px;background:#fde68a;border-radius:5px;position:relative;overflow:hidden}
+.meter i{position:absolute;left:0;top:0;bottom:0;background:#b45309}
+.reset{border:none;background:#78350f;color:#fff;font-weight:700;font-size:12px;padding:7px 12px;border-radius:8px;cursor:pointer}
+select.prio{width:auto;padding:3px 6px;font-size:12px;border-width:1px;border-radius:6px;font-weight:700}
+select.prio.p1{background:#fee2e2;border-color:#dc2626;color:#991b1b}
+select.prio.p2{background:#e0e7ff;border-color:#6366f1;color:#3730a3}
+input.exf{width:132px;padding:3px 6px;font-size:12px;border-width:1px;border-radius:6px}
+input.exf.chg{border-color:#d97706;background:#fffbeb}
+.was{font-size:10px;color:#b45309;font-weight:700;margin-top:2px}
 .next .small{white-space:nowrap}
 .rules{font-size:12px;color:#64748b;line-height:1.7;margin-top:18px;border-top:1px solid #e2e8f0;padding-top:12px}
 @media(max-width:700px){.tiles{grid-template-columns:repeat(3,1fr)}.card.wide{padding:20px 14px}}
@@ -67,6 +79,7 @@ tr.det table{font-size:12px;background:#fff;border-radius:8px}
   <div id="msg" class="empty" style="display:none"></div>
 
   <div id="app" style="display:none">
+    <div class="demo" id="demo" style="display:none"></div>
     <div class="tiles" id="tiles"></div>
     <div class="mill" id="mill"></div>
 
@@ -83,7 +96,8 @@ tr.det table{font-size:12px;background:#fff;border-radius:8px}
 <script>
 var W = window.LOOMPLAN_WORKER, TOKEN = localStorage.getItem("stl_token");
 var ROLES = ["ppc","weaving","admin","management"];
-var D = null, VIEW = "orders", FILTER = "", OPEN = {};
+var D = null, V = null, VIEW = "orders", FILTER = "", OPEN = {}, DEMO = false;
+var SBKEY = "lp_sandbox", SB = {prio:{}, exf:{}};
 function el(id){return document.getElementById(id);}
 function esc(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];});}
 function api(path){return fetch(W+path,{headers:{"X-Session-Token":TOKEN}});}
@@ -96,37 +110,125 @@ function slack(v){if(v==null)return "&mdash;";var t=(v>0?"+":"")+v.toFixed(1)+" 
 var NAMES={red:"Red - late",amber:"Amber - in free days",green:"Green - on time",woven:"Woven",unplanned:"Not planned"};
 function dot(s){return '<span class="dot d-'+s+'" title="'+NAMES[s]+'"></span>';}
 
-function tiles(){var c=D.counts||{};var t=[["red","Late (red)"],["amber","In free days"],["green","On time"],["woven","Woven"],["behind","Behind plan"]];
+/* ---------- time: plant-local wall clock, carried as UTC milliseconds so the browser's zone never matters */
+var HOUR=3600000, DAYMS=86400000;
+function tms(s){return Date.UTC(+s.slice(0,4),+s.slice(5,7)-1,+s.slice(8,10),+(s.slice(11,13)||0),+(s.slice(14,16)||0));}
+function tiso(ms){return new Date(ms).toISOString().slice(0,16);}
+function addDays(dateStr,k){return new Date(tms(dateStr)+k*DAYMS).toISOString().slice(0,10);}
+
+/* ---------- the projection, re-run in the browser for the demo sandbox.
+   Same rules as the daily job (~/stl-loomplan/loomjob.py): each loom's remaining work in sequence,
+   from the start of today, at the loom's plan speed; changeover 10 h for a new pile-end count (or
+   first set-up), 18 h for special drawing, 3 h for a design change; a row already started has none.
+   Sandbox priority moves an order's rows ahead on the looms it is already planned on, leaving the
+   first FROZEN days of each loom alone. With no sandbox changes this reproduces the job exactly. */
+function setupHours(prev,r){return Math.max(r.sd?18:3, prev!==r.ends?10:0);}
+var RANK={P1:0,P2:1};
+function rankOf(so){var p=SB.prio[so];return p in RANK?RANK[p]:2;}
+function compute(){
+  var now=tms(D.as_of), frozenEnd=now+(D.frozen_days||3)*DAYMS, ends={}, loomsOut=[];
+  D.looms.forEach(function(l){
+    var rows=l.rows||[], keep=[], move=[];
+    rows.forEach(function(r){(!move.length&&tms(r.start)<frozenEnd?keep:move).push(r);});
+    var seq=keep.concat(move.map(function(r,i){return [r,i];}).sort(function(a,b){return rankOf(a[0].so)-rankOf(b[0].so)||a[1]-b[1];}).map(function(x){return x[0];}));
+    var t=now, prev=null, timed=[], rate=l.rate_used;
+    seq.forEach(function(r){var st=t+(r.started?0:setupHours(prev,r))*HOUR;t=st+r.kg/rate*DAYMS;prev=r.ends;
+      timed.push({so:r.so,design:r.design,kg:r.kg,start:tiso(st),end:tiso(t)});
+      if(!(r.job in ends))ends[r.job]={t:t,looms:{}};else if(t>ends[r.job].t)ends[r.job].t=t;
+      ends[r.job].looms[l.loom]=1;});
+    loomsOut.push(Object.assign({},l,{next:timed.slice(0,4),busy_until:timed.length?tiso(t):null}));});
+  var jobs=D.jobs.map(function(j){
+    if(j.status==="unplanned")return j;
+    var x=Object.assign({},j), exf=SB.exf[j.so]||j.ex_factory;
+    x.ex_factory=exf; x.weave_by=addDays(exf,-j.offset_days); x.latest=addDays(x.weave_by,2);
+    var e=ends[j.id];
+    x.finish=e?tiso(e.t):null; x.looms=e?Object.keys(e.looms).sort():[];
+    if(j.remaining<=0.5)x.status="woven";
+    else if(!e)x.status="red";
+    else{var f=x.finish, fday=f.slice(11,16)==="00:00"?addDays(f.slice(0,10),-1):f.slice(0,10);
+      x.status=fday<=x.weave_by?"green":fday<=x.latest?"amber":"red";}
+    x.slack_days=e?Math.round(((tms(x.latest)+DAYMS-e.t)/DAYMS-2)*10)/10:null;
+    if(x.slack_days===0)x.slack_days=0;
+    return x;});
+  var rank={red:0,amber:1,green:2,woven:3,unplanned:4}, by={};
+  jobs.forEach(function(j){(by[j.so]=by[j.so]||[]).push(j);});
+  var counts={}, base={};
+  D.orders.forEach(function(o){base[o.so]=o;});
+  var orders=D.orders.map(function(o){var js=by[o.so]||[], live=js.filter(function(j){return j.status!=="unplanned";});
+    var x=Object.assign({},o);
+    x.status=live.length?live.map(function(j){return j.status;}).sort(function(a,b){return rank[a]-rank[b];})[0]:"unplanned";
+    var f=live.map(function(j){return j.finish;}).filter(Boolean).sort();x.finish=f.length?f[f.length-1]:null;
+    var sl=live.map(function(j){return j.slack_days;}).filter(function(v){return v!=null;});x.slack_days=sl.length?Math.min.apply(null,sl):null;
+    x.ex_factory=SB.exf[o.so]||o.ex_factory; x.weave_by=js.map(function(j){return j.weave_by;}).sort()[0];
+    x.late_designs=js.filter(function(j){return j.status==="red";}).length;
+    x.prio=SB.prio[o.so]||""; x.was=base[o.so].status;
+    x.kg_open=live.reduce(function(a,j){return a+j.remaining*(j.kg_per_unit||0);},0);
+    counts[x.status]=(counts[x.status]||0)+1;return x;});
+  orders.sort(function(a,b){return (RANK[a.prio]!=null?RANK[a.prio]:2)-(RANK[b.prio]!=null?RANK[b.prio]:2)||rank[a.status]-rank[b.status]||(a.slack_days==null?999:a.slack_days)-(b.slack_days==null?999:b.slack_days)||(a.so<b.so?-1:1);});
+  V={orders:orders,jobs:jobs,looms:loomsOut,counts:counts};}
+
+/* ---------- sandbox: P1 cap = share of open kg (all planned orders' unwoven kg) */
+function openKg(){return V.orders.reduce(function(a,o){return a+o.kg_open;},0);}
+function p1Kg(){return V.orders.reduce(function(a,o){return a+(SB.prio[o.so]==="P1"?o.kg_open:0);},0);}
+function save(){localStorage.setItem(SBKEY,JSON.stringify(SB));}
+function setPrio(so,sel){var v=sel.value, cap=(D.p1_cap_share||0.1)*openKg();
+  if(v==="P1"){var o=V.orders.find(function(x){return x.so===so;});
+    if(p1Kg()-(SB.prio[so]==="P1"?o.kg_open:0)+o.kg_open>cap+0.5){
+      alert("P1 is full: "+n(p1Kg())+" kg of the "+n(cap)+" kg allowed ("+Math.round((D.p1_cap_share||0.1)*100)+"% of the open kg). Order "+so+" needs "+n(o.kg_open)+" kg. Take an order off P1 first.");
+      sel.value=SB.prio[so]||"";return;}}
+  if(v)SB.prio[so]=v;else delete SB.prio[so];save();refresh();}
+function setExf(so,inp){var o=D.orders.find(function(x){return x.so===so;});
+  if(!inp.value||inp.value===o.ex_factory)delete SB.exf[so];else SB.exf[so]=inp.value;save();refresh();}
+function resetSandbox(){if(!confirm("Clear all your demo changes (priorities and dates)?"))return;SB={prio:{},exf:{}};save();refresh();}
+function demoBanner(){if(!DEMO){el("demo").style.display="none";return;}
+  var cap=(D.p1_cap_share||0.1)*openKg(), used=p1Kg(), np1=Object.keys(SB.prio).filter(function(k){return SB.prio[k]==="P1";}).length,
+      np2=Object.keys(SB.prio).filter(function(k){return SB.prio[k]==="P2";}).length, nd=Object.keys(SB.exf).length;
+  el("demo").innerHTML="<b>DEMO &mdash; try it out.</b> Mark orders <b>P1</b> or <b>P2</b> and change ex-factory dates; the lights, finishes and loom sequences recalculate straight away. "+
+    "Your changes stay in this browser only: nothing goes to the plant, SAP or anyone else, and you can reset them any time. "+
+    "Priority moves an order ahead on the looms it is already planned on, after each loom's first "+(D.frozen_days||3)+" days; the live version will also move work to other looms, and a P1 will wait for RKC's approval."+
+    '<div class="row"><span><b>P1 used:</b> '+n(used)+" of "+n(cap)+" kg ("+Math.round((D.p1_cap_share||0.1)*100)+'% of open kg)</span><div class="meter"><i style="width:'+Math.min(100,cap?100*used/cap:0)+'%"></i></div>'+
+    "<span>"+np1+" P1 &middot; "+np2+" P2 &middot; "+nd+" date"+(nd===1?"":"s")+' changed</span><button class="reset" onclick="resetSandbox()">Reset my changes</button></div>';
+  el("demo").style.display="block";}
+
+function tiles(){var c=V.counts||{};var t=[["red","Late (red)"],["amber","In free days"],["green","On time"],["woven","Woven"],["behind","Behind plan"]];
   el("tiles").innerHTML=t.map(function(x){var v=x[0]==="behind"?D.behind:(c[x[0]]||0);
     return '<div class="tile t-'+x[0]+(FILTER===x[0]?" on":"")+'" onclick="pick(\''+x[0]+'\')"><div class="n">'+v+'</div><div class="t">'+x[1]+"</div></div>";}).join("");}
 function pick(f){FILTER=FILTER===f?"":f;if(VIEW!=="orders")view("orders");tiles();draw();}
 function view(v){VIEW=v;el("tab-orders").classList.toggle("on",v==="orders");el("tab-looms").classList.toggle("on",v==="looms");draw();}
 
-function jobsOf(so){return D.jobs.filter(function(j){return j.so===so;});}
+function jobsOf(so){return V.jobs.filter(function(j){return j.so===so;});}
 function matchOrder(o,q){if(!q)return true;if(o.so.indexOf(q)>=0)return true;
   return jobsOf(o.so).some(function(j){return (j.design||"").toLowerCase().indexOf(q)>=0||(j.looms||[]).some(function(l){return l.toLowerCase()===q;});});}
+function stop(e){e.stopPropagation();}
 function drawOrders(){var q=el("q").value.trim().toLowerCase(),w=el("weave").value;
-  var rows=D.orders.filter(function(o){if(FILTER==="behind"?!o.behind:(FILTER&&o.status!==FILTER))return false;if(w&&(o.weave||"").indexOf(w)<0)return false;return matchOrder(o,q);});
-  var h="<tr><th></th><th>Order</th><th>Weave</th><th>Ex-factory</th><th>Weave by</th><th>Projected finish</th><th class=num>Slack</th><th>Woven vs plan to date</th><th class=num>Kg ordered</th><th>Designs</th></tr>";
-  if(!rows.length){el("tbl").innerHTML=h+'<tr><td colspan="10" class="empty">No orders match.</td></tr>';return;}
-  el("tbl").innerHTML=h+rows.map(function(o){var pw=o.pct_woven||0,pp=o.pct_planned||0;
-    var r='<tr class="o" onclick="tog(\''+o.so+'\')"><td>'+dot(o.status)+'</td><td><span class="so">'+o.so+"</span>"+(o.behind?'<span class="tag">BEHIND</span>':"")+"</td><td>"+esc(o.weave)+"</td><td class=nw>"+day(o.ex_factory)+"</td><td class=nw>"+day(o.weave_by)+"</td><td class=nw>"+dayt(o.finish)+'</td><td class="num">'+slack(o.slack_days)+
+  var rows=V.orders.filter(function(o){if(FILTER==="behind"?!o.behind:(FILTER&&o.status!==FILTER))return false;if(w&&(o.weave||"").indexOf(w)<0)return false;return matchOrder(o,q);});
+  var h="<tr><th></th>"+(DEMO?"<th>Priority</th>":"")+"<th>Order</th><th>Weave</th><th>Ex-factory</th><th>Weave by</th><th>Projected finish</th><th class=num>Slack</th><th>Woven vs plan to date</th><th class=num>Kg ordered</th><th>Designs</th></tr>";
+  var cols=DEMO?11:10;
+  if(!rows.length){el("tbl").innerHTML=h+'<tr><td colspan="'+cols+'" class="empty">No orders match.</td></tr>';return;}
+  el("tbl").innerHTML=h+rows.map(function(o){var pw=o.pct_woven||0,pp=o.pct_planned||0,base=D.orders.find(function(x){return x.so===o.so;});
+    var pr=DEMO?'<td onclick="stop(event)"><select class="prio '+(o.prio?o.prio.toLowerCase():"")+'" onchange="setPrio(\''+o.so+'\',this)"><option value="">&mdash;</option><option'+(o.prio==="P2"?" selected":"")+'>P2</option><option'+(o.prio==="P1"?" selected":"")+">P1</option></select></td>":"";
+    var exf=DEMO?'<td class=nw onclick="stop(event)"><input type="date" class="exf'+(SB.exf[o.so]?" chg":"")+'" value="'+o.ex_factory+'" onchange="setExf(\''+o.so+'\',this)">'+(SB.exf[o.so]?'<div class="was">was '+day(base.ex_factory)+"</div>":"")+"</td>":"<td class=nw>"+day(o.ex_factory)+"</td>";
+    var was=DEMO&&o.was!==o.status?'<div class="was">was '+o.was+"</div>":"";
+    var r='<tr class="o" onclick="tog(\''+o.so+'\')"><td>'+dot(o.status)+was+"</td>"+pr+'<td><span class="so">'+o.so+"</span>"+(o.behind?'<span class="tag">BEHIND</span>':"")+"</td><td>"+esc(o.weave)+"</td>"+exf+"<td class=nw>"+day(o.weave_by)+"</td><td class=nw>"+dayt(o.finish)+'</td><td class="num">'+slack(o.slack_days)+
       "</td><td>"+pw.toFixed(0)+"% woven &middot; plan "+pp.toFixed(0)+'%<div class="bar"><i style="width:'+Math.min(100,pw)+'%"></i><s style="left:'+Math.min(100,pp)+'%"></s></div></td><td class="num">'+n(o.kg_ordered)+"</td><td>"+o.designs+(o.late_designs?' <span class="small">('+o.late_designs+" late)</span>":"")+"</td></tr>";
-    if(OPEN[o.so])r+='<tr class="det"><td colspan="10">'+jobTable(jobsOf(o.so))+"</td></tr>";return r;}).join("");}
+    if(OPEN[o.so])r+='<tr class="det"><td colspan="'+cols+'">'+jobTable(jobsOf(o.so))+"</td></tr>";return r;}).join("");}
 function jobTable(js){return '<table><tr><th></th><th>Design</th><th>Quality</th><th class=num>Ordered</th><th class=num>Woven</th><th class=num>Left</th><th>Weave by</th><th>Projected finish</th><th class=num>Slack</th><th>Looms</th></tr>'+
-  js.map(function(j){var u=j.unit==="m"?" m":"";return "<tr><td>"+dot(j.status)+'</td><td class="so">'+esc(j.design)+(j.behind?'<span class="tag">BEHIND</span>':"")+(j.estimated?'<span class="tag est" title="Pile/reed specs or width estimated: SAP spec sheet incomplete">SPEC EST.</span>':"")+"</td><td>"+esc(j.quality)+'</td><td class="num">'+n(j.ordered)+u+'</td><td class="num">'+n(j.produced)+'</td><td class="num">'+n(j.remaining)+"</td><td class=nw>"+day(j.weave_by)+"</td><td class=nw>"+(j.status==="unplanned"?esc(j.note):dayt(j.finish))+'</td><td class="num">'+slack(j.slack_days)+"</td><td>"+esc((j.looms||[]).join(", "))+"</td></tr>";}).join("")+"</table>";}
+  js.map(function(j){var u=j.unit==="m"?" m":"";return "<tr><td>"+dot(j.status)+'</td><td class="so">'+esc(j.design)+(j.behind?'<span class="tag">BEHIND</span>':"")+(j.estimated?'<span class="tag est" title="Pile/reed specs or width estimated: SAP spec sheet incomplete">SPEC EST.</span>':"")+"</td><td>"+esc(j.quality)+'</td><td class="num">'+n(j.ordered)+u+'</td><td class="num">'+n(j.produced)+'</td><td class="num">'+n(j.remaining)+"</td><td class=nw>"+day(j.weave_by)+"</td><td class=nw>"+(j.status==="unplanned"?esc(j.note):dayt(j.finish)+wasFinish(j))+'</td><td class="num">'+slack(j.slack_days)+"</td><td>"+esc((j.looms||[]).join(", "))+"</td></tr>";}).join("")+"</table>";}
+function wasFinish(j){if(!DEMO)return "";var b=D.jobs.find(function(x){return x.id===j.id;});if(!b||(b.finish||"")===(j.finish||""))return "";
+  var d=b.finish&&j.finish?(tms(b.finish)-tms(j.finish))/DAYMS:0;return '<div class="was">was '+day(b.finish)+(d?" ("+(d>0?d.toFixed(1)+" d earlier":(-d).toFixed(1)+" d later")+")":"")+"</div>";}
 function tog(so){OPEN[so]=!OPEN[so];draw();}
 
 function drawLooms(){var q=el("q").value.trim().toLowerCase(),w=el("weave").value;
-  var rows=D.looms.filter(function(l){if(w&&l.kind!==w)return false;if(!q)return true;
-    return l.loom.toLowerCase()===q||l.next.some(function(x){return x.so.indexOf(q)>=0||x.design.toLowerCase().indexOf(q)>=0;})||(l.running&&(l.running.so.indexOf(q)>=0||l.running.design.toLowerCase().indexOf(q)>=0));});
+  var rows=V.looms.filter(function(l){if(w&&l.kind!==w)return false;if(!q)return true;
+    return l.loom.toLowerCase()===q||(l.rows||[]).some(function(x){return x.so.indexOf(q)>=0||x.design.toLowerCase().indexOf(q)>=0;})||(l.running&&(l.running.so.indexOf(q)>=0||l.running.design.toLowerCase().indexOf(q)>=0));});
   var h="<tr><th>Loom</th><th class=num>Width</th><th class=num>Plan kg/day</th><th class=num>Last 30 days kg/day</th><th>Last posted in SAP</th><th>Plan, today</th><th>Next in the plan (projected)</th><th>Busy until</th></tr>";
   el("tbl").innerHTML=h+rows.map(function(l){var run=l.running,pn=l.plan_now;
     var dev=run&&pn&&(run.so!==pn.so||run.design!==pn.design);
     return '<tr><td class="so">'+l.loom+'</td><td class="num">'+(l.width||"")+'</td><td class="num">'+n(l.rate_plan)+'</td><td class="num">'+n(l.rate_actual)+"</td><td>"+(run?'<span class="so'+(dev?" dev":"")+'">'+esc(run.so)+" "+esc(run.design)+'</span><div class="small">'+day(run.day)+"</div>":'<span class="small">nothing in 30 days</span>')+
-      "</td><td>"+(pn?'<span class="so">'+esc(pn.so)+" "+esc(pn.design)+"</span>":'<span class="small">&mdash;</span>')+'</td><td class="next">'+(l.next.length?l.next.map(function(x){return '<span class="so">'+esc(x.so)+" "+esc(x.design)+"</span> "+n(x.kg)+' kg <span class="small">'+day(x.start)+"&ndash;"+day(x.end)+"</span>";}).join("<br>"):'<span class="small">no planned work left</span>')+"</td><td>"+dayt(l.busy_until)+"</td></tr>";}).join("");}
+      "</td><td>"+(pn?'<span class="so">'+esc(pn.so)+" "+esc(pn.design)+"</span>":'<span class="small">&mdash;</span>')+'</td><td class="next">'+(l.next.length?l.next.map(function(x){var p=SB.prio[x.so];return '<span class="so">'+esc(x.so)+" "+esc(x.design)+"</span>"+(p?'<span class="tag">'+p+"</span>":"")+" "+n(x.kg)+' kg <span class="small">'+day(x.start)+"&ndash;"+day(x.end)+"</span>";}).join("<br>"):'<span class="small">no planned work left</span>')+"</td><td>"+dayt(l.busy_until)+"</td></tr>";}).join("");}
 
 function draw(){if(VIEW==="orders")drawOrders();else drawLooms();}
+function refresh(){compute();demoBanner();tiles();draw();}
 
 (async function(){
   if(!TOKEN){location.href="../login.html";return;}
@@ -137,14 +239,18 @@ function draw(){if(VIEW==="orders")drawOrders();else drawLooms();}
     if(!d.ok){el("msg").textContent=d.error||"Could not load";el("msg").style.display="block";return;}
     D=d.data;}
   catch(e){el("msg").textContent="Network error - please reload.";el("msg").style.display="block";return;}
-  el("asof").innerHTML="As of "+day(D.as_of)+" &middot; SAP production to "+day(D.sap_latest_posting)+" &middot; "+esc(D.plan.name)+" (made "+day(D.plan.made)+") &middot; updated "+dayt(D.generated_at);
+  DEMO=D.plan&&D.plan.mode==="demo";
+  if(DEMO){try{var sb=JSON.parse(localStorage.getItem(SBKEY)||"null");if(sb&&sb.prio&&sb.exf)SB=sb;}catch(e){}}
+  else SB={prio:{},exf:{}};
+  if(DEMO)document.title="DEMO - "+document.title;
+  el("asof").innerHTML=(DEMO?'<b style="color:#b45309">DEMO</b> &middot; ':"")+"As of "+day(D.as_of)+" &middot; SAP production to "+day(D.sap_latest_posting)+" &middot; "+esc(D.plan.name)+" (made "+day(D.plan.made)+") &middot; updated "+dayt(D.generated_at);
   var m=D.mill;
   el("mill").innerHTML=m?"Mill output, last "+m.days+" days: <b>"+n(m.actual_kg_day)+" kg/day</b> posted in SAP, against <b>"+n(m.plan_kg_day)+" kg/day</b> the plan assumes ("+Math.round(m.share*100)+"%). Projected finishes use the plan's loom speeds, so if the mill keeps running below plan speed, real finishes will be later than shown.":"";
   var R=D.rules;
   el("rules").innerHTML='<b>How to read this.</b> '+dot("green")+" "+esc(R.green)+". "+dot("amber")+" "+esc(R.amber)+". "+dot("red")+" "+esc(R.red)+
     '. <span class="tag">BEHIND</span> '+esc(R.behind)+". Projected finish: each loom's remaining planned work, in plan order, re-timed from today at "+esc(R.speed)+
     ". Woven = the higher of goods receipt and loom confirmations in SAP. Click an order for its designs; slack is days before (+) or after (&minus;) the weave-by date. On the Looms tab, an order in <span class=\"dev\">orange</span> is what the loom last posted in SAP, where that differs from what the plan has on the loom today.";
-  tiles();el("app").style.display="block";draw();
+  refresh();el("app").style.display="block";
 })();
 </script>
 </body>
