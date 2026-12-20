@@ -81,6 +81,7 @@ input.exf.chg{border-color:#d97706;background:#fffbeb}
   <div id="app" style="display:none">
     <div class="demo" id="demo" style="display:none"></div>
     <div class="tiles" id="tiles"></div>
+    <div class="mill" id="planrun"></div>
     <div class="mill" id="mill"></div>
 
     <div class="tabs">
@@ -244,6 +245,9 @@ function refresh(){compute();demoBanner();tiles();draw();}
   else SB={prio:{},exf:{}};
   if(DEMO)document.title="DEMO - "+document.title;
   el("asof").innerHTML=(DEMO?'<b style="color:#b45309">DEMO</b> &middot; ':"")+"As of "+day(D.as_of)+" &middot; SAP production to "+day(D.sap_latest_posting)+" &middot; "+esc(D.plan.name)+" (made "+day(D.plan.made)+") &middot; updated "+dayt(D.generated_at);
+  el("planrun").innerHTML=(DEMO?"<b>When this goes live:</b> ":"")+"The loom plan is made again <b>every day at 3 pm</b>, after the 2 pm MIS report, from the previous day's full SAP production and any new orders. "+
+    "<b>New orders are planned only at the next 3 pm run</b>; until then they are not on any loom and do not show here. Changed ex-factory dates and approved P1s also go into the plan at the next 3 pm run."+
+    (DEMO?" In this demo the plan is fixed at "+esc(D.plan.name)+" with production to "+day(D.sap_latest_posting)+".":"");
   var m=D.mill;
   el("mill").innerHTML=m?"Mill output, last "+m.days+" days: <b>"+n(m.actual_kg_day)+" kg/day</b> posted in SAP, against <b>"+n(m.plan_kg_day)+" kg/day</b> the plan assumes ("+Math.round(m.share*100)+"%). Projected finishes use the plan's loom speeds, so if the mill keeps running below plan speed, real finishes will be later than shown.":"";
   var R=D.rules;
